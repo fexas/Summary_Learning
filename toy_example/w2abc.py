@@ -1,5 +1,5 @@
 """
-This file implements the Wasserstein distance-based Approximate Bayesian Computation (W2-ABC) for the Toy Example.
+This file implements the W2-ABC for the Toy Example.
 Key functionalities:
 1. Define hyperparameters and file paths for the experiments.
 2. Define the simulator model and prior distributions for the Toy Example.

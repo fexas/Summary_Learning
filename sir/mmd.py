@@ -1,5 +1,5 @@
 """
-This file implements the MMD-based summary learning for the SIR model.
+This file implements the MMD-based amortized inference for the SIR model.
 Key functionalities:
 1. Define simulation hyperparameters and the SIR model.
 2. Build a CNN+LSTM network to learn summary statistics using the MMD (Maximum Mean Discrepancy) loss.

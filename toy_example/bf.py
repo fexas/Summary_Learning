@@ -1,5 +1,5 @@
 """
-This file implements the BayesFlow (BF) experiment for the Toy Example.
+This file implements the BayesFlow (BF) for the Toy Example.
 Key functionalities:
 1. Define hyperparameters and file paths for experiments.
 2. Define the simulator model and data generation related classes/functions.

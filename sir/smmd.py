@@ -1,5 +1,5 @@
 """
-This file implements the Sliced MMD-based summary learning for the SIR model.
+This file implements the Sliced MMD-based amortized inference for the SIR model.
 Key functionalities:
 1. Define simulation hyperparameters and the SIR forward model.
 2. Build a CNN+LSTM network to learn summary statistics using the Sliced MMD loss.

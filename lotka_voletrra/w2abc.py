@@ -1,5 +1,5 @@
 """
-This file implements the W2-ABC (Wasserstein Distance-based ABC) for the Lotka-Volterra model.
+This file implements the W2-ABC  for the Lotka-Volterra model.
 Key functionalities:
 1. Define simulation hyperparameters and the Lotka-Volterra forward model.
 2. Calculate the Wasserstein distance between time series using the Curve Matching Distance (CMD).

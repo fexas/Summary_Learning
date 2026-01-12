@@ -1,5 +1,5 @@
 """
-This file implements the Slicing MMD-based summary learning experiment for the Toy Example.
+This file implements the Slicing MMD-based amortized inference for the Toy Example.
 Key functionalities:
 1. Define hyperparameters and file paths for the experiments.
 2. Define the simulator model and data generation related classes/functions.

@@ -1,5 +1,5 @@
 """
-This script implements the DNN-based Approximate Bayesian Computation (DNN-ABC) for the Toy Example.
+This script implements the DNN-ABC for the Toy Example.
 Key functionalities:
 1. Define hyperparameters and file paths for the experiments.
 2. Define simulation models and prior distributions for data generation.

@@ -1,5 +1,5 @@
 """
-This file implements the DNN-ABC (Deep Neural Network Based ABC) for the Lotka-Volterra model.
+This file implements the DNN-ABC for the Lotka-Volterra model.
 Key functionalities:
 1. Define simulation hyperparameters and the Lotka-Volterra forward model.
 2. Build a CNN+LSTM network to learn summary statistics that map data to parameter estimates.
