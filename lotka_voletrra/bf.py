@@ -1,3 +1,12 @@
+"""
+This file implements the BayesFlow (BF) method for the Lotka-Volterra predator-prey model.
+Key functionalities:
+1. Define simulation hyperparameters and the Lotka-Volterra ODE simulator.
+2. Build a neural summary network (CNN+LSTM) and an invertible inference network (Coupling Flows).
+3. Train the amortized posterior using BayesFlow's training utilities.
+4. Use the learned summary statistics for posterior refinement via ABC-MCMC.
+5. Summarize and save experimental results.
+"""
 import os
 import gc
 import numpy as np 
@@ -14,8 +23,11 @@ from tensorflow import keras
 from tensorflow.keras import layers, regularizers
 from tensorflow.keras.layers import LSTM, Conv1D
 
+# ============================================================================
+# 1. Simulation & Inference Hyperparameters
+# ============================================================================
 N = 12800
-n_points = 200  # n_points 貌似是取代了原来n的位置
+n_points = 200  # n_points 
 n = n_points  # sample_size
 d = 4  # dimension of parameter theta
 d_x = 2  # dimenision of x
@@ -29,16 +41,16 @@ p_lower_list = np.array([0, 0, 0, 0])
 p_higher_list = np.array([2, 0.1,  1, 0.1])
 
 batch_size = 256
-default_lr = 0.002 # 0.0005
+default_lr = 0.002 
 epochs = 500
 Np = 1000
 # scale factor
 std_th1, std_th2, std_th3, std_th4 = np.sqrt((p_lower_list - p_higher_list)**2 / 12)
 scale_vec = tf.constant([1/std_th1, 1/std_th2, 1/std_th3, 1/std_th4], dtype=tf.float32)
 
-# MCMC Parameters Setup
-Ns = 5  # 5
-N_proposal = 1000  # 3000
+# MCMC & Sampling Parameters
+Ns = 5  
+N_proposal = 1000  
 burn_in = 99
 n_samples = 1
 thin = 10
@@ -46,7 +58,7 @@ proposed_std = 0.5
 quantile_level = 0.005
 epsilon_upper_bound = 1000
 
-# color setting
+# Visualization Styling
 truth_color = "#FF6B6B"
 est_color = "#4D96FF"
 refined_color = "#6BCB77"
@@ -69,16 +81,20 @@ true_ps_ls = true_ps.tolist()
 
 dtype = np.float32
 
-
-# lv model
-
-
+# ============================================================================
+# 2. Lotka-Volterra Model Components (ODE & Simulator)
+# ============================================================================
 def _Prior():
+    """
+    Sample parameters from the uniform prior.
+    """
     theta = np.random.uniform(p_lower_list, p_higher_list)
     return theta
 
 def lotka_volterra_forward(params,n_obs,T_span,x0,y0):
-
+    """
+    A single forward simulation of the Lotka-Volterra system.
+    """
     def lotka_volterra_equations(state, t, alpha, beta, gamma, delta):
         x, y = state
         dxdt = alpha * x - beta * x * y
@@ -138,7 +154,7 @@ def simulate_lv_params(
     to_tensor=True,
 ):
     """
-    Simulates a batch of Ricker datasets given parameters.
+    Batch simulation for Lotka-Volterra datasets.
     """
 
     theta = np.atleast_2d(theta)
@@ -158,10 +174,9 @@ def _simulator(theta, n_points=n_points, T=T, x0=x0, y0=y0):
     return X
 
 
-# =====================================================
-# Log Transformation Layer
-# =====================================================
-
+# ============================================================================
+# 3. Neural Network Architectures (Summary & Inference Networks)
+# ============================================================================
 class LogTransformationLayer(tf.keras.layers.Layer):
     """
     Apply log(1+x) transformation to input data.
@@ -193,7 +208,7 @@ class LogTransformationLayer(tf.keras.layers.Layer):
 
 class TimeSeriesConvLSTM(tf.keras.layers.Layer):
     """
-    Conv1D on time axis, then LSTM for time series with multiple species.
+    A neural summary network using CNN and LSTM for time-series extraction.
     
     Architecture:
     1. Apply Conv1D separately on each channel (along time axis)
@@ -350,8 +365,6 @@ class SummaryNetwork(keras.layers.Layer):
         return config
 
 
-## Bayesflow
-
 
 def kronecker_product(mat1, mat2):
     """Computes the Kronecker product two matrices."""
@@ -376,8 +389,15 @@ def compute_kernel1(x, y):
     return tf.reduce_sum(tf.square(tiled_x - tiled_y), axis=2)
 
 
-## run experiment
+# ============================================================================
+# 4. Main Experiment Function
+# ============================================================================
+
 def run_experiments(it):
+    """
+    Main experiment loop for a single iteration.
+    Includes BayesFlow training, sampling, and MCMC refinement.
+    """
     
     file_path = os.path.join(current_dir, "data", f"obs_xs_{it}.npy")
     obs_xs = np.load(file_path)  # (n, d_x)
@@ -406,12 +426,6 @@ def run_experiments(it):
         amortizer=amortizer, generative_model=bayesflow, default_lr=default_lr
     )
 
-    # 查看网络结构
-    # amortizer.summary()
-    # amortizer.summary_net.summary()
-
-    # offline data 替换成事先生成好的数据
-
     file_path = os.path.join(current_dir, "data", f"x_train_bf_{it}.pkl")
     with open(file_path, "rb") as pickle_file:
         offline_data = pickle.load(pickle_file)
@@ -424,7 +438,6 @@ def run_experiments(it):
     elapsed_train_time = end_train_time - start_train_time
     elapsed_train_time_str = time.strftime("%H:%M:%S", time.gmtime(elapsed_train_time))
 
-    # 清除offline data
     del offline_data
     gc.collect()
 
@@ -436,7 +449,6 @@ def run_experiments(it):
     bf_ps_path = os.path.join(bf_ps_folder, f"bf_lv_ps_{it}.npy")
     np.save(bf_ps_path, bf_ps)
 
-    # 计算bias
     bf_ps_mean = tf.reduce_mean(bf_ps, axis=0)
     bias = tf.norm(bf_ps_mean - true_ps_tf, ord="euclidean", axis=None)
     proposed_cov_root = tf.math.reduce_std(bf_ps, axis=0)
@@ -457,7 +469,7 @@ def run_experiments(it):
         high = Y0_temp[int(0.975 * Np_temp), :]
         return low, high
 
-    # 绘图
+    # ploitting bf results
     sns.set_style("whitegrid")
     fig, axs = plt.subplots(1, 4, figsize=(20, 6))
 
@@ -483,7 +495,6 @@ def run_experiments(it):
         axs[j].set_title(f"${upper_label}$", pad=15)
         axs[j].set_ylabel("")
 
-    # 在每个子图上添加竖线表示真实参数的位置
     for ax, true_p in zip(axs, true_ps_ls):
         ax.axvline(true_p, color=truth_color, linestyle="-", linewidth=1.5)
 
@@ -491,7 +502,7 @@ def run_experiments(it):
     for i in range(4):
         axs[i].fill_betweenx(
             axs[i].get_ylim(), low[i], high[i], color=est_color, alpha=0.3
-        )  # 填充带状区域
+        )  
         axs[i].axvline(low[i], color=est_color, linestyle="--", linewidth=1.5)
         axs[i].axvline(high[i], color=est_color, linestyle="--", linewidth=1.5)
 
@@ -502,6 +513,7 @@ def run_experiments(it):
     graph_file = os.path.join(fig_folder, f"bf_lv_{it}.png")
     plt.savefig(graph_file)
     plt.close()    
+    
     # -----------------------------
     # MCMC Refinement Overview
     # -----------------------------
@@ -717,7 +729,6 @@ def run_experiments(it):
         axs[j].set_title(f"${upper_label}$", pad=15)
         axs[j].set_ylabel("")
 
-    # 在每个子图上添加竖线表示真实参数的位置
     for ax, true_p in zip(axs, true_ps_ls):
         ax.axvline(true_p, color=truth_color, linestyle="-", linewidth=1.5)
 
@@ -737,7 +748,6 @@ def run_experiments(it):
     cover_vec = cover_vec.astype(int)
     cover_vec_refined = cover_vec_refined.astype(int)
 
-    # 保存图片
     handles, labels = axs[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=2)
     plt.tight_layout(pad=3.0)

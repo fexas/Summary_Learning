@@ -1,7 +1,12 @@
-# 修改两个部分
-# 0. 新的h_mmd要在data generation的时候就确定
-# 1. 计算mmd的batch_size
-# 2. 数据载入的方式
+"""
+This script implements the DNN-based Approximate Bayesian Computation (DNN-ABC) for the Toy Example.
+Key functionalities:
+1. Define hyperparameters and file paths for the experiments.
+2. Define simulation models and prior distributions for data generation.
+3. Construct and train a deep neural network (DNN) as a summary statistic extractor.
+4. Perform rejection sampling using the learned summary statistics.
+5. Summarize and save experimental results.
+"""
 import os
 import scipy
 import numpy as np
@@ -16,9 +21,11 @@ import seaborn as sns
 import matplotlib.pyplot as plt
 import time
 
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 # file path
 current_dir = os.getcwd()
-# 创建nn_fig文件夹
 fig_folder = "dnnabc_fig"
 os.makedirs(fig_folder, exist_ok=True)
 ps_folder = "dnnabc_ps"
@@ -47,6 +54,9 @@ est_color = "#4D96FF"
 refined_color = "#6BCB77"
 upper_labels=["\\theta_1","\\theta_2","\\theta_3","\\theta_4","\\theta_5"]
 
+# ============================================================================
+# 2. Data Generation Components
+# ============================================================================
 # preliminary class
 
 class toy_prior:
@@ -240,13 +250,13 @@ class Model(SimulatorModel):
 
         m0, m1, s0, s1, r = self._unpack_params(ps)
 
-        us = rng.randn(n_sims, self.n_data, 2)  # standard normal
+        us = rng.randn(n_sims, self.n_data, 2)  
         xs = np.empty_like(us)
 
         xs[:, :, 0] = s0 * us[:, :, 0] + m0
         xs[:, :, 1] = s1 * (r * us[:, :, 0] + np.sqrt(1.0 - r**2) * us[:, :, 1]) + m1
 
-        self.n_sims += n_sims  # 9.10 -- 这么写n_sims原来应该是0
+        self.n_sims += n_sims  
 
         return xs.reshape([n_sims, 2 * self.n_data])
 
@@ -264,13 +274,13 @@ class Model(SimulatorModel):
 
         m0, m1, s0, s1, r = self._unpack_params(ps)
 
-        us = rng.randn(n_sims, self.n_data, 2)  # standard normal
+        us = rng.randn(n_sims, self.n_data, 2)  
         xs = np.empty_like(us)
 
         xs[:, :, 0] = s0 * us[:, :, 0] + m0
         xs[:, :, 1] = s1 * (r * us[:, :, 0] + np.sqrt(1.0 - r**2) * us[:, :, 1]) + m1
 
-        self.n_sims += n_sims  # 9.10 -- 这么写n_sims原来应该是0
+        self.n_sims += n_sims 
 
         return xs
 
@@ -339,7 +349,6 @@ def stereo_proj(A):
     X_comp = A[..., 0]
     Y_comp = A[..., 1]
 
-    # 计算新的分量
     new_X_comp = 2 * X_comp / (1 + X_comp**2 + Y_comp**2)
     new_Y_comp = 2 * Y_comp / (1 + X_comp**2 + Y_comp**2)
     Z_comp = (-1 + X_comp**2 + Y_comp**2) / (1 + X_comp**2 + Y_comp**2)
@@ -534,9 +543,7 @@ class EquivariantModule(tf.keras.Model):
         return out
 
 
-# DNN ABC
-
-
+# DNN ABC Model Wrapper
 class DNNABC(keras.Model):
     def __init__(self, T, **kwargs):
         super(DNNABC, self).__init__(**kwargs)
@@ -567,9 +574,12 @@ class DNNABC(keras.Model):
         return self.T(x_obs)
 
 
+# ============================================================================
+# 4. Main Experiment Execution
+# ============================================================================
 def run_experiments(it):
 
-    file_path = os.path.join(current_dir, "data", "h_mmd.npy")
+    file_path = os.path.join(current_dir, "data", f"h_mmd_{it}.npy")
     h_mmd = np.load(file_path)  # bandwidth of MMD
     h_mmd = h_mmd**2
     
@@ -579,7 +589,7 @@ def run_experiments(it):
     x_target = stereo_proj(x_target)
     x_target = tf.convert_to_tensor(x_target, dtype=tf.float32)
 
-    file_path = os.path.join(current_dir, "data", f"ps.npy")
+    file_path = os.path.join(current_dir, "data", f"ps_{it}.npy")
     ps = np.load(file_path)
     
     file_path = os.path.join(current_dir, "data", f"x_train_{it}.npy")
@@ -632,8 +642,14 @@ def run_experiments(it):
 
     dnnabc.compile(optimizer=dnnabc_optimizer, run_eagerly=False)
 
+    # ---------------------------------------------------------
+    # 4.1 Summary Network Construction and Training
+    # ---------------------------------------------------------
     dnnabc.fit(x_train, epochs=epochs, batch_size=batch_size, verbose=0)
 
+    # ---------------------------------------------------------
+    # 4.2 Rejection Sampling Procedure
+    # ---------------------------------------------------------
     # determine ABC threshold
     N_ref = 5000
     Theta_ref = toy_prior().random(N_ref)
@@ -687,13 +703,13 @@ def run_experiments(it):
     ps_path = os.path.join(ps_folder, f"dnnabc_ps_{it}.npy")
     np.save(ps_path, Theta_accp.numpy())
 
-    # 绘图
-
+    # ============================================================================
+    # 5. Plotting Results
+    # ============================================================================
     sns.set_style("whitegrid")
     fig, axs = plt.subplots(1, 5, figsize=(25, 6))
     true_ps = [1, 1, -1.0, -0.9, 0.6]
 
-    # 定义每个theta_i对应的x轴范围
     x_limits = [
         [0.7, 1.3],  # theta_0
         [0.6, 1.4],  # theta_1

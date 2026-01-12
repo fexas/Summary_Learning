@@ -1,7 +1,12 @@
-# Toy Model Posterior Estimation using Wasserstein ABC
-# This script implements posterior estimation for Toy model parameters
-# using Wasserstein distance-based Approximate Bayesian Computation
-# refer https://github.com/seyni-diop/Bayesian-Learning-Project-Wasserstein-ABC/blob/master/WBAC_project.ipynb
+"""
+This file implements the Wasserstein distance-based Approximate Bayesian Computation (W2-ABC) for the Toy Example.
+Key functionalities:
+1. Define hyperparameters and file paths for the experiments.
+2. Define the simulator model and prior distributions for the Toy Example.
+3. Implement Fast Wasserstein distance calculations using optimal transport.
+4. Run the ABC rejection sampling algorithm based on the Wasserstein metric.
+5. Summarize and save experimental results.
+"""
 
 # -----------------------------
 # Imports and Dependencies
@@ -20,9 +25,9 @@ from scipy.stats import beta
 import csv
 import sys
 
-# -----------------------------
-# Configuration Parameters
-# -----------------------------
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 # parameters for data
 N = 12800  #  data_size
 n = 50  # sample_size
@@ -43,13 +48,10 @@ os.makedirs(fig_folder, exist_ok=True)
 ps_folder = "w2abc_ps"
 os.makedirs(ps_folder, exist_ok=True)
 rng = np.random
-file_path = os.path.join(current_dir, "data", "h_mmd.npy")
-h_mmd = np.load(file_path)  # bandwidth of MMD
-h_mmd = h_mmd**2
 
-# -----------------------------
-# Toy 50 Model Definition
-# -----------------------------
+# ============================================================================
+# 2. Data Generation Components (Toy Example)
+# ============================================================================
 
 class toy_prior:
     def __init__(self):
@@ -149,13 +151,13 @@ class Model(SimulatorModel):
 
         m0, m1, s0, s1, r = self._unpack_params(ps)
 
-        us = rng.randn(n_sims, self.n_data, 2)  # standard normal
+        us = rng.randn(n_sims, self.n_data, 2)  
         xs = np.empty_like(us)
 
         xs[:, :, 0] = s0 * us[:, :, 0] + m0
         xs[:, :, 1] = s1 * (r * us[:, :, 0] + np.sqrt(1.0 - r**2) * us[:, :, 1]) + m1
 
-        self.n_sims += n_sims  # 9.10 -- 这么写n_sims原来应该是0
+        self.n_sims += n_sims  
 
         return xs.reshape([n_sims, 2 * self.n_data])
 
@@ -173,13 +175,13 @@ class Model(SimulatorModel):
 
         m0, m1, s0, s1, r = self._unpack_params(ps)
 
-        us = rng.randn(n_sims, self.n_data, 2)  # standard normal
+        us = rng.randn(n_sims, self.n_data, 2)  
         xs = np.empty_like(us)
 
         xs[:, :, 0] = s0 * us[:, :, 0] + m0
         xs[:, :, 1] = s1 * (r * us[:, :, 0] + np.sqrt(1.0 - r**2) * us[:, :, 1]) + m1
 
-        self.n_sims += n_sims  # 9.10 -- 这么写n_sims原来应该是0
+        self.n_sims += n_sims  
 
         return xs
 
@@ -227,7 +229,6 @@ def stereo_proj(A):
     X_comp = A[..., 0]
     Y_comp = A[..., 1]
 
-    # 计算新的分量
     new_X_comp = 2 * X_comp / (1 + X_comp**2 + Y_comp**2)
     new_Y_comp = 2 * Y_comp / (1 + X_comp**2 + Y_comp**2)
     Z_comp = (-1 + X_comp**2 + Y_comp**2) / (1 + X_comp**2 + Y_comp**2)
@@ -242,7 +243,9 @@ def toy_sampler(theta):
     observation = stereo_proj(observation)  # Apply stereo projection
     return observation
 
-# -----------------------------
+# ============================================================================
+# 3. Wasserstein Distance Definitions
+# ============================================================================
 # Wasserstein Distance Calculation
 # -----------------------------
 def fast_wasserstein(p):
@@ -286,9 +289,9 @@ def fast_wasserstein(p):
         print("p must be positive")
     return distance
 
-# -----------------------------
-# Wasserstein ABC Algorithm
-# -----------------------------
+# ============================================================================
+# 4. Main Experiment Execution (W2-ABC Rejection Sampling)
+# ============================================================================
 
 
 # reject sampling
@@ -369,8 +372,11 @@ def run_w2abc(it):
     
     obs_data_path = os.path.join(current_dir, "data", f"obs_xs_{it}.npy")
     obs_xs = np.load(obs_data_path)  # Shape: (n, d_x)
-    posterior_data_path = os.path.join(current_dir, "data", f"ps.npy")
+    posterior_data_path = os.path.join(current_dir, "data", f"ps_{it}.npy")
     ps = np.load(posterior_data_path)
+    file_path = os.path.join(current_dir, "data", f"h_mmd_{it}.npy")
+    h_mmd = np.load(file_path)  # bandwidth of MMD
+    h_mmd = h_mmd**2
 
     x_target  = obs_xs.reshape(1,n,2)
     x_target = stereo_proj(x_target)  # Apply stereo projection
@@ -412,7 +418,6 @@ def run_w2abc(it):
     fig, axs = plt.subplots(1, 5, figsize=(25, 6))
     true_ps = [1, 1, -1.0, -0.9, 0.6]
 
-    # 定义每个theta_i对应的x轴范围
     x_limits = [
         [0.7, 1.3],  # theta_0
         [0.6, 1.4],  # theta_1

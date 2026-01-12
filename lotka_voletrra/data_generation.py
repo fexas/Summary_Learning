@@ -1,3 +1,10 @@
+"""
+This file handles data generation for the Lotka-Volterra predator-prey model.
+Key functionalities:
+1. Define hyperparameters and configuration for simulation.
+2. Implement the Lotka-Volterra ODE solver and forward simulation with noise.
+3. Generate synthetic training datasets and save them for downstream inference tasks.
+"""
 import os
 import numpy as np
 import tensorflow as tf
@@ -5,48 +12,55 @@ from scipy.integrate import odeint
 import random as rng
 import pickle
 
+# ============================================================================
+# 1. Simulation Hyperparameters
+# ============================================================================
 N = 12800
-n_points = 200  # n_points
-n = n_points  # sample_size
-d = 4  # dimension of parameter theta
-d_x = 2  # dimenision of x
-p = 9  # dimension of summary statistics
-Q = 1  # number of draw from \exp{\frac{\Vert \theta_i - \theta_j \Vert^2}{w}} in first penalty
+n_points = 200  # Number of time points (sample size)
+n = n_points
+d = 4  # Dimension of parameters theta (alpha, beta, gamma, delta)
+d_x = 2  # Dimension of observation x (prey, predator)
+p = 9  # Dimension of summary statistics
 batch_size = 256
-T_count = 20
-x0 = 100  # initial number of prey
-y0 = 50  # initial number of predator
+T_count = 20  # Time span for the simulation
+x0 = 100  # Initial number of prey
+y0 = 50  # Initial number of predator
 
+# Ground truth parameters for generating observed data
 true_ps = np.array([1, 0.01, 0.5, 0.01])
 
-# data
+# Data storage folder
 data_folder = "data"
 os.makedirs(data_folder, exist_ok=True)
 
-# lotka_volterra_model
+# ============================================================================
+# 2. Lotka-Volterra Model Components (ODE & Prior)
+# ============================================================================
 rng = np.random 
 p_lower_list = np.array([0, 0, 0, 0]) 
 p_higher_list = np.array([2, 0.1,  1, 0.1])
 
 def _Prior(batch_size):
+    """
+    Generate prior samples for parameters theta.
+    """
     theta = np.random.uniform(p_lower_list, p_higher_list, size=(batch_size, 4))
     return theta
 
 
-def lotka_volterra_forward(params,n_obs,T_span,x0,y0):
+def lotka_volterra_forward(params, n_obs, T_span, x0, y0):
+    """
+    Perform a single forward simulation of the Lotka-Volterra model.
+    """
 
     def lotka_volterra_equations(state, t, alpha, beta, gamma, delta):
         """
-        Lotka-Volterra模型的微分方程
-        参数说明:
-        - alpha: 猎物的自然增长率 (prey growth rate) [0.6,1.4]
-        - beta: 捕食率，表示捕食者对猎物的捕食效率 (predation rate) [0.005, 0.01]
-        - gamma: 捕食者的自然死亡率 (predator death rate) [0.30, 0.70]
-        - delta: 捕食者的转化率，表示捕食猎物转化为捕食者增长的效率 (predator efficiency)
-        alpha (猎物增长率): Uniform(0.0, 2.0) [0.6, 1.5]
-        beta (捕食率): Uniform(0.0, 0.1) [0.005, 0.01]
-        gamma (捕食者死亡率): Uniform(0.0, 1.0) [0.30, 0.65]
-        delta (捕食者转化率): Uniform(0.0, 0.1) [0.007,0.011]
+        Differential equations for the Lotka-Volterra model.
+        Parameter descriptions:
+        - alpha: Natural growth rate of prey 
+        - beta: Predation rate, representing hunting efficiency 
+        - gamma: Natural death rate of predators 
+        - delta: Predator efficiency, representing the rate of converting prey into predator growth
         """
         x, y = state
         dxdt = alpha * x - beta * x * y
@@ -54,6 +68,9 @@ def lotka_volterra_forward(params,n_obs,T_span,x0,y0):
         return [dxdt, dydt]
 
     def ecology_model(alpha, beta, gamma, delta, t_span=[0, 5], t_steps=100, initial_state=[1, 1]):
+        """
+        Solve the ODE system for given parameters.
+        """
         t = np.linspace(t_span[0], t_span[1], t_steps)
         state = odeint(lotka_volterra_equations, initial_state, t, args=(alpha, beta, gamma, delta))
         x, y = state.T  # Transpose to get x and y arrays
@@ -67,7 +84,6 @@ def lotka_volterra_forward(params,n_obs,T_span,x0,y0):
     # parameter for the Lotka-Volterra model
     t_steps = n_obs
     t_span = [0, T_span]   
-    # 参数解释: alpha(猎物增长率), beta(捕食率), gamma(捕食者死亡率), delta(捕食者转化率)
     x0_init = x0 + rng.normal(0, 1)
     y0_init = y0 + rng.normal(0, 1)
     x0_init = max(1e-3, x0_init)
@@ -90,16 +106,9 @@ def lotka_volterra_forward(params,n_obs,T_span,x0,y0):
 
     return observed_X   
 
-def simulate_lv_params(
-    theta,
-    n_points=500,
-    x0=10,
-    y0=5,
-    T=15,
-    to_tensor=True,
-):
+def simulate_lv_params(theta, n_points=500, x0=10, y0=5, T=15, to_tensor=True):
     """
-    Simulates a batch of Ricker datasets given parameters.
+    Simulates a batch of Lotka-Volterra datasets given a set of parameters theta.
     """
 
     theta = np.atleast_2d(theta)
@@ -112,7 +121,13 @@ def simulate_lv_params(
         return tf.convert_to_tensor(X, dtype=tf.float32)
     return X
 
+# ============================================================================
+# 3. Main Data Generation Script
+# ============================================================================
 def data_generation(iteration):
+    """
+    Generates observed data (obs_xs) and training data for a specific iteration.
+    """
 
     # gennerate obs_xs
     obs_xs = lotka_volterra_forward(true_ps, n_points, T_count, x0, y0)
@@ -151,6 +166,7 @@ def data_generation(iteration):
     with open(file_path, "wb") as pickle_file:
         pickle.dump(x_train_bf, pickle_file)
         
+# Run the generation process across multiple iterations
 for i in range(100):
     data_generation(i)
     print(f"Generating dataset {i}...")

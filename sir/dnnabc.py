@@ -1,7 +1,12 @@
-# 修改两个部分
-# 0. 新的h_mmd要在data generation的时候就确定
-# 1. 计算mmd的batch_size
-# 2. 数据载入的方式
+"""
+This file implements the DNN-ABC (Deep Neural Network Based ABC) for the SIR model.
+Key functionalities:
+1. Define simulation hyperparameters and the SIR forward model.
+2. Build a CNN+LSTM network to learn summary statistics that map data to parameter estimates.
+3. Train the network to minimize MSE between predicted and true parameters.
+4. Perform rejection sampling (ABC) using the learned summary statistics.
+5. Summarize and save experimental results.
+"""
 import os
 import numpy as np
 import tensorflow as tf
@@ -13,6 +18,9 @@ from tensorflow.keras.layers import  LayerNormalization
 import time
 from scipy.stats import beta
 
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 N = 12800
 T_steps = 100
 n = T_steps
@@ -41,8 +49,6 @@ upper_labels = ["\\theta_1", "\\theta_2"]
 
 # file path
 current_dir = os.getcwd()
-
-# 创建nn_fig文件夹
 fig_folder = "dnnabc_fig"
 os.makedirs(fig_folder, exist_ok=True)
 ps_folder = "dnnabc_ps"
@@ -52,14 +58,16 @@ os.makedirs(ps_folder, exist_ok=True)
 ## DNNABC's parameters
 default_lr = 0.0005
 batch_size = 256
-# threshold = 0.25  # threshold for Approximate Bayesian Computation
 
-#  SIR
+# ============================================================================
+# 2. SIR Model Components (Prior & Forward Simulation)
+# ============================================================================
+
 def prior(batch_size):
     lambda_ = np.random.lognormal(
         mean=np.log(0.4), sigma=0.5, size=batch_size
-    )  # 感染率
-    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  # 恢复率
+    )  
+    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  
 
     theta = np.stack([lambda_, mu_], axis=1)
     return theta
@@ -75,12 +83,11 @@ def generate_observation(theta, T, dt=dt):
         dt: Time interval between observations
     """
     # Add dimension check and reshape
-    theta = np.atleast_2d(theta)  # 确保输入是二维数组
+    theta = np.atleast_2d(theta)  
     lambda_ = theta[:, 0]
     mu_ = theta[:, 1]
-    batch_size = theta.shape[0]  # 获取当前批次大小
+    batch_size = theta.shape[0]  
 
-    # 修改为批量初始化
     N_German = 83000000
     I = np.random.gamma(2, 20, size=batch_size) / N_German
     S = 1 - I
@@ -146,9 +153,9 @@ def compute_mmd(x, y, h_mmd):
     )
 
 
-# =====================================================
-# Time Series Standardization (Z-score normalization)
-# =====================================================
+# ============================================================================
+# 3. Summary Network
+# ============================================================================
 
 class TimeSeriesStandardizer:
     """
@@ -296,9 +303,10 @@ class StandardizationLayer(tf.keras.layers.Layer):
         return config
 
 
-# =====================================================
-# Conv1D+LSTM Network for Direct Parameter Prediction
-# =====================================================
+# -----------------------------------------------------
+# Time Series Conv1D+LSTM Summary Network for SIR
+# -----------------------------------------------------
+
 
 class TimeSeriesConvLSTM(keras.layers.Layer):
     """Conv1D on time axis, then LSTM for time series processing.
@@ -416,9 +424,9 @@ class ConvLSTMParameterNetwork(keras.layers.Layer):
 
 
 
+# ------------------------------------------
 # DNN ABC for Direct Parameter Prediction
-
-
+# ------------------------------------------
 
 class DNNABC(keras.Model):
     def __init__(self, T, **kwargs):
@@ -463,6 +471,10 @@ def compute_abc_metric(dnnabc, x, x_target):
 
     return mse_loss
 
+# ============================================================================
+# 4. Running Experiments
+# ============================================================================
+
 
 def run_experiments(it):
     
@@ -480,9 +492,9 @@ def run_experiments(it):
     true_ps = [0.41, 0.12]
     true_ps_tf = tf.convert_to_tensor(true_ps, dtype=tf.float32)
 
-    # =====================================================
-    # Fit z-score standardizer on training data
-    # =====================================================
+    # -----------------------------------------------------
+    # Initialize Time Series Standardizer
+    # -----------------------------------------------------
     standardizer = TimeSeriesStandardizer(epsilon=1e-8)
     standardizer.fit(x_train)
     
@@ -490,11 +502,10 @@ def run_experiments(it):
     std_params = standardizer.get_params()
     mean_std = std_params['mean']
     std_std = std_params['std']
-
-    # =====================================================
-    # Summary Network - Conv1D+LSTM for Direct Parameter Prediction
-    # =====================================================
-
+    
+    # -----------------------------
+    # Summary Network Definition 
+    # -----------------------------
     T = ConvLSTMParameterNetwork(
         num_conv_filters=num_conv_filters, 
         lstm_units=lstm_units, 
@@ -518,7 +529,9 @@ def run_experiments(it):
     # Train with raw data - StandardizationLayer in network will standardize automatically
     dnnabc.fit(x_train, epochs=epochs, batch_size=batch_size, verbose=0)
 
-    # ABC_posterior
+    # ------------------------------------------
+    # ABC posterior sampling via reject sampling
+    # ------------------------------------------
 
     ## determine threshold
     N_ref = 5000
@@ -532,6 +545,7 @@ def run_experiments(it):
     TX_diff_ref = TX_ref - dnnabc.predict(x_target)
     TX_diff_ref = tf.reduce_sum(TX_diff_ref**2, axis=-1)
     threshold = np.quantile(TX_diff_ref.numpy(),0.001)
+
 
     N_simulation = 1000
     iter_num = 1000
@@ -603,7 +617,7 @@ def run_experiments(it):
         
         return low, high, coverage_rate, coverage_by_param
 
-    # 绘图
+    # plot the results
 
     sns.set_style("whitegrid")
     fig, axs = plt.subplots(1, 2, figsize=(12, 6))
@@ -636,10 +650,9 @@ def run_experiments(it):
     low, high, coverage_rate, coverage_by_param = credible_interval(Theta_accp, true_params=true_ps)
     ci_length = high - low
     for i in range(d):
-        # low, high = credible_interval(Y0)
         axs[i].fill_betweenx(
             axs[i].get_ylim(), low[i], high[i], color="b", alpha=0.3
-        )  # 填充带状区域
+        )  
         axs[i].axvline(low[i], color=est_color, linestyle="--", linewidth=1.5)
         axs[i].axvline(high[i], color=est_color, linestyle="--", linewidth=1.5)
 
@@ -677,6 +690,9 @@ with open(output_file, "w", newline="") as f:
         ]
     )
 
+#=============================================
+#4. Main Execution Loop and Results Collection
+#=============================================
 
 for it in range(100):
 
@@ -709,10 +725,12 @@ for it in range(100):
         )
 
 
-# ==================== SUMMARY STATISTICS ====================
-# 计算全部试验的统计摘要
+# ============================================================================
+# 5. Summary Statistics & Results Analysis
+# ============================================================================
 
-# 辅助函数：HMS 转秒
+# ==================== SUMMARY STATISTICS ====================
+
 def _hms_to_seconds(hms: str) -> float:
     try:
         h, m, s = hms.split(":")
@@ -720,22 +738,20 @@ def _hms_to_seconds(hms: str) -> float:
     except Exception:
         return 0.0
 
-# 辅助函数：秒 转 HMS
+
 def _seconds_to_hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
 
-# 初始化统计列表
 runtime_seconds_list = []
 bias_list = []
 coverage_rate_list = []
 ci_len_lists = [[], []]
 
-# 从 CSV 文件读取数据进行统计
 with open(output_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
-        if len(row) >= 14:  # 新增 coverage rate 列
+        if len(row) >= 14: 
             try:
                 runtime_seconds_list.append(_hms_to_seconds(row[1]))
                 bias_list.append(float(row[3]))
@@ -746,18 +762,15 @@ with open(output_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 计算统计指标
 avg_runtime_str = _seconds_to_hms(float(np.mean(runtime_seconds_list)) if runtime_seconds_list else 0.0)
 
 avg_bias = float(np.mean(bias_list)) if bias_list else float("nan")
 median_bias = float(np.median(bias_list)) if bias_list else float("nan")
 
-# 新增 coverage rate 统计
 avg_coverage_rate = float(np.mean(coverage_rate_list)) if coverage_rate_list else float("nan")
 
 avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
 
-# 创建总结文件
 summary_file = "dnnabc_sir_summary.csv"
 with open(summary_file, "w", newline="") as f:
     writer = csv.writer(f)

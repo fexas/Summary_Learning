@@ -1,7 +1,12 @@
-# 修改两个部分
-# 0. 新的h_mmd要在data generation的时候就确定
-# 1. 计算mmd的batch_size
-# 2. 数据载入的方式
+"""
+This file implements the DNN-ABC (Deep Neural Network Based ABC) for the Lotka-Volterra model.
+Key functionalities:
+1. Define simulation hyperparameters and the Lotka-Volterra forward model.
+2. Build a CNN+LSTM network to learn summary statistics that map data to parameter estimates.
+3. Train the network to minimize MSE between predicted and true parameters.
+4. Perform rejection sampling (ABC) using the learned summary statistics.
+5. Summarize and save experimental results.
+"""
 import os
 from scipy.integrate import odeint
 import numpy as np
@@ -16,10 +21,10 @@ import matplotlib.pyplot as plt
 import time
 import warnings
 
-
-# file path
+# ============================================================================
+# 1. Simulation & DNN-ABC Hyperparameters
+# ============================================================================
 current_dir = os.getcwd()
-# 创建nn_fig文件夹
 fig_folder = "dnnabc_fig"
 os.makedirs(fig_folder, exist_ok=True)
 ps_folder = "dnnabc_ps"
@@ -28,7 +33,7 @@ quan1_record_csv = "dnn_quan1_record.csv"
 
 # parameters for data (synchronized with lv_nn_prior.py)
 N = 12800  #  data_size
-n_points = 200  # n_points 貌似是取代了原来n的位置
+n_points = 200  # n_points 
 n = n_points  # sample_size
 d = 4  # dimension of parameter theta
 d_x = 2  # dimenision of x
@@ -51,6 +56,7 @@ epochs = 800
 batch_size = 256
 OPTIMIZER_DEFAULTS = {"global_clipnorm": 1.0}
 
+# MCMC-like / ABC Parameters
 # scale factor
 std_th1, std_th2, std_th3, std_th4 = np.sqrt((p_lower_list - p_higher_list)**2 / 12)
 scale_vec = tf.constant([1/std_th1, 1/std_th2, 1/std_th3, 1/std_th4], dtype=tf.float32)
@@ -62,13 +68,20 @@ truth_color = "#FF6B6B"
 est_color = "#4D96FF"
 upper_labels=["\\theta_1","\\theta_2","\\theta_3","\\theta_4"]
 
-# lv
-
+# ============================================================================
+# 2. Lotka-Volterra Model Components (ODE & Simulator)
+# ============================================================================
 def _Prior(batch_size):
+    """
+    Generate prior samples for theta.
+    """
     theta = np.random.uniform(p_lower_list, p_higher_list, size=(batch_size, 4))
     return theta
 
 def lotka_volterra_forward(params, n_obs, T_span, x0, y0):
+    """
+    Solve Lotka-Volterra ODE and add noise.
+    """
 
     def lotka_volterra_equations(state, t, alpha, beta, gamma, delta):
         x, y = state
@@ -134,7 +147,7 @@ def simulate_lv_params(
     T=20,
 ):
     """
-    Simulates a batch of LV datasets given parameters.
+    Simulates a batch of LV datasets.
     """
 
     theta = np.atleast_2d(theta)
@@ -146,10 +159,9 @@ def simulate_lv_params(
     return X
 
 
-# =====================================================
-# Log Transformation Layer (from lv_nn_prior.py)
-# =====================================================
-
+# ============================================================================
+# 3. Neural Network Architectures (Summary Learning)
+# ============================================================================
 class LogTransformationLayer(tf.keras.layers.Layer):
     """
     Apply log(1+x) transformation to input data.
@@ -174,10 +186,6 @@ class LogTransformationLayer(tf.keras.layers.Layer):
     def get_config(self):
         return super().get_config()
 
-
-# =====================================================
-# Time Series Conv1D+LSTM for Lotka-Volterra (from lv_nn_prior.py)
-# =====================================================
 
 class TimeSeriesConvLSTM(tf.keras.layers.Layer):
     """
@@ -237,7 +245,7 @@ class TimeSeriesConvLSTM(tf.keras.layers.Layer):
 # =====================================================
 
 
-class MultiConv1D(tf.keras.layers.Layer):  # 改为继承Layer而不是Model
+class MultiConv1D(tf.keras.layers.Layer):  
     """Implements an inception-inspired 1D convolutional layer using different kernel sizes."""
 
     def __init__(self, settings):
@@ -248,14 +256,12 @@ class MultiConv1D(tf.keras.layers.Layer):  # 改为继承Layer而不是Model
         settings  : dict
             A dictionary which holds the arguments for the internal ``Conv1D`` layers.
         """
-        super().__init__()  # 移除**kwargs参数
+        super().__init__()  
         self.settings = settings
-        # 延迟创建卷积层，移至build方法
         self.convs = None
         self.dim_red = None
 
     def build(self, input_shape):
-        # 在build方法中创建子层，确保输入形状已知
         self.convs = [
             Conv1D(kernel_size=f, **self.settings["layer_args"])
             for f in range(
@@ -263,7 +269,6 @@ class MultiConv1D(tf.keras.layers.Layer):  # 改为继承Layer而不是Model
             )
         ]
 
-        # 创建最终的Conv1D层用于降维
         dim_red_args = {
             k: v
             for k, v in self.settings["layer_args"].items()
@@ -272,9 +277,9 @@ class MultiConv1D(tf.keras.layers.Layer):  # 改为继承Layer而不是Model
         dim_red_args["kernel_size"] = 1
         dim_red_args["strides"] = 1
         self.dim_red = Conv1D(**dim_red_args)
-        super().build(input_shape)  # 标记层为已构建
+        super().build(input_shape)  
 
-    def call(self, x):  # 移除**kwargs参数
+    def call(self, x):  
         """Performs a forward pass through the layer.
 
         Parameters
@@ -291,7 +296,7 @@ class MultiConv1D(tf.keras.layers.Layer):  # 改为继承Layer而不是Model
         out = self.dim_red(out)
         return out
 
-    def _multi_conv(self, x):  # 移除**kwargs参数
+    def _multi_conv(self, x):  
         """Applies the convolutions with different sizes and concatenates outputs."""
         return tf.concat([conv(x) for conv in self.convs], axis=-1)
 
@@ -449,7 +454,7 @@ def run_experiments(it):
     Theta_accp_mean = tf.cast(Theta_accp_mean, dtype=tf.float32)
     bias = tf.norm(Theta_accp_mean - true_ps_tf, ord="euclidean", axis=None)
 
-    # 绘图
+    # plot the results
 
     # construct 95% credible interval for each parameter with empirical value Y0
 
@@ -509,18 +514,15 @@ def run_experiments(it):
         axs[j].set_title(f"${upper_label}$", pad=15)
         axs[j].set_ylabel("")
 
-    # 在每个子图上添加竖线表示真实参数的位置
     for ax, true_p in zip(axs, true_ps_ls):
         ax.axvline(true_p, color=truth_color, linestyle="-", linewidth=1.5)
 
-    # 在每个子图上绘制 95% credible interval
     low, high, coverage_rate, coverage_by_param = credible_interval(Theta_accp, true_params=true_ps)
     ci_length = high - low
     for i in range(4):
-        # low, high = credible_interval(Y0)
         axs[i].fill_betweenx(
             axs[i].get_ylim(), low[i], high[i], color="b", alpha=0.3
-        )  # 填充带状区域
+        )  
         axs[i].axvline(low[i], color=est_color, linestyle="--", linewidth=1.5)
         axs[i].axvline(high[i], color=est_color, linestyle="--", linewidth=1.5)
 
@@ -600,9 +602,7 @@ for it in range(100):
 
 
 # ==================== SUMMARY STATISTICS ====================
-# 计算全部试验的统计摘要
 
-# 辅助函数：HMS 转秒
 def _hms_to_seconds(hms: str) -> float:
     try:
         h, m, s = hms.split(":")
@@ -610,37 +610,35 @@ def _hms_to_seconds(hms: str) -> float:
     except Exception:
         return 0.0
 
-# 辅助函数：秒 转 HMS
+
 def _seconds_to_hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
 
-# 初始化统计列表
+
 runtime_seconds_list = []
 bias_list = []
 coverage_rate_list = []
-coverage_param_lists = [[], [], [], []]  # 四个参数的 coverage 列表
+coverage_param_lists = [[], [], [], []] 
 ci_len_lists = [[], [], [], []]
 
-# 从 CSV 文件读取数据进行统计
 with open(output_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 9:
             try:
                 runtime_seconds_list.append(_hms_to_seconds(row[1]))
                 bias_list.append(float(row[2]))
                 coverage_rate_list.append(int(row[4]))
-                # 读取每个参数的 coverage (索引 5-8)
+                
                 for i in range(4):
                     coverage_param_lists[i].append(int(row[5+i]))
             except (ValueError, IndexError):
                 pass
 
-# 从 credible_interval_file 读取 CI 长度数据
 with open(credible_interval_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 5:
             try:
@@ -650,21 +648,17 @@ with open(credible_interval_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 计算统计指标
 avg_runtime_str = _seconds_to_hms(float(np.mean(runtime_seconds_list)) if runtime_seconds_list else 0.0)
 
 avg_bias = float(np.mean(bias_list)) if bias_list else float("nan")
 median_bias = float(np.median(bias_list)) if bias_list else float("nan")
 
-# Coverage rate 统计
 avg_coverage_rate = float(np.mean(coverage_rate_list)) if coverage_rate_list else float("nan")
 
-# 每个参数的平均 coverage rate
 avg_coverage_params = [float(np.mean(lst)) if lst else float("nan") for lst in coverage_param_lists]
 
 avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
 
-# 创建总结文件
 summary_file = "dnnabc_lv_summary.csv"
 with open(summary_file, "w", newline="") as f:
     writer = csv.writer(f)

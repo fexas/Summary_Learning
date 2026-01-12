@@ -1,3 +1,11 @@
+"""
+This file implements the Sliced MMD-based summary learning for the Lotka-Volterra model.
+Key functionalities:
+1. Define simulation hyperparameters and the Lotka-Volterra forward model.
+2. Build a CNN+LSTM network to learn summary statistics using the Sliced MMD loss.
+3. Use the learned summary statistics for posterior refinement via ABC-MCMC.
+4. Summarize and save experimental results.
+"""
 import os
 import gc
 import numpy as np
@@ -16,22 +24,24 @@ from tensorflow.keras.layers import LSTM, Bidirectional, Dense
 from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import Conv1D
 
+# ============================================================================
+# 1. Simulation & Sliced MMD Hyperparameters
+# ============================================================================
+
 # activate gpu
-# 设置GPU内存增长，避免显存被占满
 physical_devices = tf.config.list_physical_devices("GPU")
 if physical_devices:
     try:
-        # 设置GPU内存自动增长
         for gpu in physical_devices:
             tf.config.experimental.set_memory_growth(gpu, True)
-        print(f"成功启用GPU: {physical_devices}")
+        print(f"Successfully enabled GPU: {physical_devices}")
     except RuntimeError as e:
         print(e)
 
-# 验证GPU是否可用
-print("GPU可用状态:", tf.test.is_gpu_available())
-print("TensorFlow版本:", tf.__version__)
-print("running on lv_nn_test.py")
+# Verify GPU availability
+print("GPU Availability:", tf.test.is_gpu_available())
+print("TensorFlow Version:", tf.__version__)
+print("Running lv_nn_test.py")
 
 N = 12800
 n_points = 200
@@ -53,7 +63,7 @@ batch_size = 256
 M = 75
 n_samples_z = 20
 default_lr = 0.0005
-epochs =  800 # 10
+epochs =  800 
 Np = 1000
 
 # Summary Network parameters
@@ -98,6 +108,10 @@ true_ps = np.array([1, 0.01, 0.5, 0.01])
 true_ps_tf = tf.convert_to_tensor(true_ps, dtype=tf.float32)
 true_ps_ls = true_ps.tolist()
 
+
+# ============================================================================
+# 2. Lotka-Volterra Model Components (ODE & Simulator)
+# ============================================================================
 
 def lotka_volterra_forward(params, n_obs, T_span, x0, y0):
     """
@@ -178,6 +192,10 @@ def simulate_lv_params(
         return tf.convert_to_tensor(X, dtype=tf.float32)
     return X
 
+
+# ============================================================================
+# 3. Neural Network Architectures (Summary Network)
+# ============================================================================
 
 # =====================================================
 # Log Transformation Layer
@@ -266,7 +284,7 @@ class TimeSeriesConvLSTM(tf.keras.layers.Layer):
 
 
 # =====================================================
-# Neural Network Model
+# 4. Main Experiment Function
 # =====================================================
 
 class NN(keras.Model):
@@ -960,9 +978,7 @@ if __name__ == "__main__":
 
 
 # ==================== SUMMARY STATISTICS ====================
-# 计算全部试验的统计摘要
 
-# 辅助函数：HMS 转秒
 def _hms_to_seconds(hms: str) -> float:
     try:
         h, m, s = hms.split(":")
@@ -970,11 +986,9 @@ def _hms_to_seconds(hms: str) -> float:
     except Exception:
         return 0.0
 
-# 辅助函数：秒 转 HMS
 def _seconds_to_hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
 
-# 初始化统计列表
 train_time_seconds_list = []
 refined_time_seconds_list = []
 bias_list = []
@@ -985,11 +999,10 @@ coverage_rate_list = []
 coverage_rate_refined_list = []
 coverage_param_lists = [[], [], [], []]
 coverage_param_refined_lists = [[], [], [], []]
-
-# 从 CSV 文件读取数据进行统计
+# Read data from CSV files for statistical analysis
 with open(csv_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 6:
             try:
@@ -1000,10 +1013,10 @@ with open(csv_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 从 credible_interval_file 读取 CI 长度数据和 coverage rate 数据
+
 with open(credible_interval_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 9:
             try:
@@ -1028,7 +1041,6 @@ with open(credible_interval_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 计算统计指标
 avg_train_time_str = _seconds_to_hms(float(np.mean(train_time_seconds_list)) if train_time_seconds_list else 0.0)
 avg_refined_time_str = _seconds_to_hms(float(np.mean(refined_time_seconds_list)) if refined_time_seconds_list else 0.0)
 
@@ -1040,15 +1052,12 @@ median_refined_bias = float(np.median(refined_bias_list)) if refined_bias_list e
 avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
 avg_ci_ref_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_refined_lists]
 
-# 计算 coverage rate 统计
 avg_coverage_rate = float(np.mean(coverage_rate_list)) if coverage_rate_list else float("nan")
 avg_coverage_rate_refined = float(np.mean(coverage_rate_refined_list)) if coverage_rate_refined_list else float("nan")
 
-# 计算 per-parameter coverage rate
 avg_coverage_params = [float(np.mean(lst)) if lst else float("nan") for lst in coverage_param_lists]
 avg_coverage_params_refined = [float(np.mean(lst)) if lst else float("nan") for lst in coverage_param_refined_lists]
 
-# 创建总结文件
 summary_file = "nn_prior_lv_summary.csv"
 with open(summary_file, "w", newline="") as f:
     writer = csv.writer(f)

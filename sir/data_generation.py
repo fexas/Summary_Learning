@@ -1,17 +1,40 @@
+"""
+This file handles data generation for the SIR (Susceptible-Infectious-Recovered) model.
+Key functionalities:
+1. Define the prior distribution for SIR parameters (lambda and mu).
+2. Implement the SIR stochastic simulation to generate infectious population time series.
+3. Generate and save synthetic training datasets and observed data across multiple iterations.
+"""
 import numpy as np
 from scipy.stats import beta
 import os
 import pickle
 
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
+batch_size = 12800
+T = 100  # Number of observations (was 50 with dt=1.0, now 100 with dt=0.5)
+dt = 0.5  # Time interval (0.5 means 2x sampling frequency)
+n = T  # Total number of time steps
+d_x = 1
 
+# Data storage folder
+data_folder = "data"
+os.makedirs(data_folder, exist_ok=True)
+
+# ============================================================================
+# 2. SIR Model Components (Prior & Forward Simulation)
+# ============================================================================
 def prior(batch_size):
-    # lambda_ = np.random.uniform(0, 1, size=batch_size)  # 感染率
-    # mu_ = np.random.uniform(0, 1, size=batch_size)  # 恢复率
+    """
+    Sample parameters theta = [lambda, mu] from log-normal priors.
+    """
 
     lambda_ = np.random.lognormal(
         mean=np.log(0.4), sigma=0.5, size=batch_size
-    )  # 感染率
-    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  # 恢复率
+    )  
+    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  
 
     theta = np.stack([lambda_, mu_], axis=1)
     return theta
@@ -29,17 +52,16 @@ def generate_observation(theta, T, dt=1.0):
              dt=0.5: observation every 0.5 unit time (2x sampling frequency)
     """
     # Add dimension check and reshape
-    theta = np.atleast_2d(theta)  # 确保输入是二维数组
+    theta = np.atleast_2d(theta)  
     lambda_ = theta[:, 0]
     mu_ = theta[:, 1]
-    batch_size = theta.shape[0]  # 获取当前批次大小
+    batch_size = theta.shape[0]  
 
-    # 修改为批量初始化
     N_German = 83000000
     # sample initial infected from Gamma distribution (2, 20)
     I = np.random.gamma(2, 20, size=batch_size) / N_German  #  prior from bayesflow examples
 
-    # I = beta.rvs(1, 100, size=batch_size)  # 添加size参数
+    # I = beta.rvs(1, 100, size=batch_size)  
     S = 1 - I
     R = np.zeros_like(I)
     sigma = 0.03
@@ -66,7 +88,7 @@ def generate_observation(theta, T, dt=1.0):
             R = R + mu_ * I * dt
         
         # Record observation after all internal steps
-        white_noise = np.random.normal(0, sigma, size=batch_size)  # 批量生成噪声
+        white_noise = np.random.normal(0, sigma, size=batch_size)  
         I_new_obs = (1 + white_noise) * I_new
         I_new_obs = np.clip(I_new_obs, 0.0, 1.0)
         I_new_obs_list.append(I_new_obs)
@@ -75,22 +97,17 @@ def generate_observation(theta, T, dt=1.0):
 
 
 def generate_dataset(theta_candidate, T, dt=1.0):
+    """
+    Helper function to generate normalized dataset.
+    """
     X = generate_observation(theta_candidate, T, dt=dt)
     X = np.array(X)
     X = X.astype(np.float32)
     return X
 
-batch_size = 12800
-T = 100  # Number of observations (was 50 with dt=1.0, now 100 with dt=0.5)
-dt = 0.5  # Time interval (0.5 means 2x sampling frequency)
-n = T  # Total number of time steps
-d_x = 1
-
-# data
-data_folder = "data"
-os.makedirs(data_folder, exist_ok=True)
-
-
+# ============================================================================
+# 3. Main Data Generation Loop
+# ============================================================================
 for iteration in range(100):
     # generate training dataset
     Theta = prior(batch_size)

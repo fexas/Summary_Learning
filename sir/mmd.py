@@ -1,8 +1,11 @@
-# SIR Model with Standard MMD and MCMC Refinement
-# This script implements a stochastic SIR model with MMD (not SliceMMD) parameter estimation
-# followed by MCMC refinement for improved posterior sampling.
-# Key difference: Uses standard MMD loss instead of Slice MMD
-
+"""
+This file implements the MMD-based summary learning for the SIR model.
+Key functionalities:
+1. Define simulation hyperparameters and the SIR model.
+2. Build a CNN+LSTM network to learn summary statistics using the MMD (Maximum Mean Discrepancy) loss.
+3. Use the learned summary statistics for posterior refinement via ABC-MCMC.
+4. Summarize and save experimental results.
+"""
 # -----------------------------
 # Imports and Dependencies
 # -----------------------------
@@ -22,15 +25,18 @@ import time
 from tensorflow.keras.layers import LayerNormalization
 from scipy.stats import beta
 
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 physical_devices = tf.config.list_physical_devices("GPU")
 if physical_devices:
     try:
         tf.config.experimental.set_memory_growth(physical_devices[0], True)
-        print(f"成功配置GPU: {physical_devices[0]}")
+        print(f"Successfully Enabled GPU: {physical_devices[0]}")
     except RuntimeError as e:
-        print("GPU内存配置失败:", e)
+        print("GPU memory configuration failed:", e)
 
 # -----------------------------
 # Configuration Parameters
@@ -49,15 +55,21 @@ Q = 1  # Number of draws for penalty term
 # Neural Network parameters
 M = 50  # Number of theta estimates for MMD calculation
 n_samples_z = 20  # Number of unit vectors in S^{d-1} for slicing
-Np = 1000  # 20000  # Number of theta estimates to generate
+Np = 1000   # Number of theta estimates to generate
 batch_size = 256  # Batch size for neural network training
 default_lr = 0.002 # 0.003 # 0.001  # 0.00025  # 0.0005
-epochs = 500 # 700
+epochs = 600 
+
+# Summary Network parameters
+num_conv_filters =  16
+lstm_units = 32
+kernel_size = 10 
+summary_dim = p
 
 # MCMC Parameters Setup
 Ns = 5  # Number of draws for empirical likelihood estimator
 N_proposal = Np # Number of proposals for MCMC (run N_proposal chains)
-burn_in = 99  # 199  # Number of burn-in steps
+burn_in = 99  # Number of burn-in steps
 n_samples = 1
 thin = 10
 
@@ -68,9 +80,9 @@ var_2 = (np.exp(0.4**2) - 1) * np.exp(2 * np.log(1/8) + 0.4**2)
 std_1 = np.sqrt(var_1)
 std_2 = np.sqrt(var_2)
 
-proposed_std = 0.5 #$ 0.05 # np.sqrt(1 / (n*d)) * 0.2 # 0.5
-quantile_level = 0.005 # 0.05 no difference with 0.01
-epsilon_upper_bound = 1000 # 0.02 
+proposed_std = 0.5 
+quantile_level = 0.005 
+epsilon_upper_bound = 1000 
 
 # color setting and upper labels
 truth_color = "#FF6B6B"
@@ -94,7 +106,7 @@ os.makedirs(gif_folder, exist_ok=True)
 ps_folder = "mmd_ps"
 os.makedirs(ps_folder, exist_ok=True)
 
-debug_txt_path = "mmd_debug.txt"  # Debug output file
+debug_txt_path = "mmd_debug.txt"
 quan1_record_csv = "quan1_record_mmd.csv"
 
 # -----------------------------
@@ -109,19 +121,17 @@ true_ps_tf = tf.constant([0.41, 0.12], dtype=tf.float32)
 dtype = np.float32  
 
 
-# -----------------------------
-# SIR Model Functions
-# -----------------------------
+# ============================================================================
+# 2. SIR Model Components (Prior & Forward Simulation)
+# ============================================================================
 
 
 def prior(batch_size):
-    # lambda_ = np.random.uniform(0, 1, size=batch_size)  # 感染率
-    # mu_ = np.random.uniform(0, 1, size=batch_size)  # 恢复率
 
     lambda_ = np.random.lognormal(
         mean=np.log(0.4), sigma=0.5, size=batch_size
-    )  # 感染率
-    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  # 恢复率
+    )  
+    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  
 
     theta = np.stack([lambda_, mu_], axis=1)
     return theta
@@ -139,20 +149,19 @@ def generate_observation(theta, T, dt=dt):
              dt=0.5: observation every 0.5 unit time (2x sampling frequency)
     """
     # Add dimension check and reshape
-    theta = np.atleast_2d(theta)  # 确保输入是二维数组
+    theta = np.atleast_2d(theta)  
     lambda_ = theta[:, 0]
     mu_ = theta[:, 1]
-    batch_size = theta.shape[0]  # 获取当前批次大小
+    batch_size = theta.shape[0] 
 
-    # 修改为批量初始化
     N_German = 83000000
     # sample initial infected from Gamma distribution (2, 20)
     I = np.random.gamma(2, 20, size=batch_size) / N_German  #  prior from bayesflow examples
 
-    # I = beta.rvs(1, 100, size=batch_size)  # 添加size参数
+    # I = beta.rvs(1, 100, size=batch_size)  
     S = 1 - I
     R = np.zeros_like(I)
-    sigma = 0.05
+    sigma = 0.03
 
     I_new_obs_list = []
     
@@ -175,7 +184,7 @@ def generate_observation(theta, T, dt=dt):
             R = R + mu_ * I * dt
         
         # Record observation after all internal steps
-        white_noise = np.random.normal(0, sigma, size=batch_size)  # 批量生成噪声
+        white_noise = np.random.normal(0, sigma, size=batch_size)  
         I_new_obs = (1 + white_noise) * I_new
         I_new_obs = np.clip(I_new_obs, 0.0, 1.0)
         I_new_obs_list.append(I_new_obs)
@@ -190,179 +199,292 @@ def generate_dataset(theta_candidate, T, dt=dt):
     return X
 
 
-# -----------------------------
-# Adaptive Multi-Scale Summary Network for SIR
-# Designed for [0,1]-bounded time series with long-tail zeros
-# -----------------------------
-class AdaptiveMultiScaleSummary(keras.layers.Layer):
-    """Adaptive multi-scale summary network for SIR time series.
+
+# ============================================================================
+# 3 Summary Network
+# ============================================================================
+class TimeSeriesStandardizer:
+    """
+    Compute and store standardization parameters (mean and std) for time series data.
+    Supports computing statistics from training data and applying z-score normalization.
+    """
     
-    Handles [0,1]-bounded observations with long-tail zeros by:
-    1. Using bidirectional processing to capture both rise and decay phases
-    2. Multi-scale temporal features (local, regional, global)
-    3. Attention-based importance weighting for sparse regions
-    4. Logarithmic transformation for sparse tail handling
+    def __init__(self, epsilon=1e-8):
+        """
+        Initialize the standardizer.
+        
+        Args:
+            epsilon: Small value to prevent division by zero
+        """
+        self.mean = None
+        self.std = None
+        self.epsilon = epsilon
+    
+    def fit(self, X_data):
+        """
+        Compute mean and std from training data.
+        
+        Args:
+            X_data: Training data of shape (num_samples, time_steps, num_channels)
+                    or (time_steps, num_channels) for single observation
+        
+        Returns:
+            self: For method chaining
+        """
+        # Ensure 3D shape
+        if len(X_data.shape) == 2:
+            X_data = np.expand_dims(X_data, axis=0)
+        
+        # Compute mean and std across samples and time steps
+        # Result shape: (num_channels,)
+        self.mean = np.mean(X_data, axis=(0, 1), keepdims=False)
+        self.std = np.std(X_data, axis=(0, 1), keepdims=False)
+        
+        # Prevent division by zero
+        self.std = np.maximum(self.std, self.epsilon)
+        
+        return self
+    
+    def transform(self, X_data):
+        """
+        Apply z-score standardization: (x - mean) / std
+        
+        Args:
+            X_data: Data to standardize, shape (batch_size, time_steps, channels)
+                    or (time_steps, channels)
+        
+        Returns:
+            Standardized data with same shape as input
+        """
+        if self.mean is None or self.std is None:
+            raise ValueError("Standardizer has not been fitted yet. Call fit() first.")
+        
+        # Z-score normalization
+        return (X_data - self.mean) / self.std
+    
+    def fit_transform(self, X_data):
+        """Fit and transform in one step."""
+        self.fit(X_data)
+        return self.transform(X_data)
+    
+    def inverse_transform(self, X_standardized):
+        """
+        Reverse the standardization: x_original = x_standardized * std + mean
+        
+        Args:
+            X_standardized: Standardized data
+        
+        Returns:
+            Original scale data
+        """
+        if self.mean is None or self.std is None:
+            raise ValueError("Standardizer has not been fitted yet.")
+        
+        return X_standardized * self.std + self.mean
+    
+    def get_params(self):
+        """Return mean and std as dict."""
+        return {
+            'mean': self.mean,
+            'std': self.std
+        }
+    
+    def set_params(self, mean, std):
+        """Set mean and std from external values."""
+        self.mean = np.array(mean, dtype=np.float32)
+        self.std = np.array(std, dtype=np.float32)
+
+
+class StandardizationLayer(tf.keras.layers.Layer):
+    """
+    Apply z-score standardization layer: (x - mean) / std
+    This layer stores mean and std as non-trainable constants.
+    """
+    
+    def __init__(self, mean=None, std=None, **kwargs):
+        """
+        Initialize standardization layer.
+        
+        Args:
+            mean: Mean values to use for standardization, shape (num_channels,)
+            std: Std values to use for standardization, shape (num_channels,)
+        """
+        super(StandardizationLayer, self).__init__(**kwargs)
+        
+        # Store the values as TensorFlow constants
+        if mean is not None and std is not None:
+            self.mean_val = tf.constant(mean, dtype=tf.float32)
+            self.std_val = tf.constant(std, dtype=tf.float32)
+        else:
+            self.mean_val = None
+            self.std_val = None
+        
+        self.epsilon = 1e-8
+    
+    def call(self, x):
+        """
+        Apply z-score standardization.
+        
+        Args:
+            x: Input tensor of shape (..., num_channels)
+        
+        Returns:
+            Standardized tensor with same shape
+        """
+        if self.mean_val is None or self.std_val is None:
+            # If no standardization parameters, return input unchanged
+            return x
+        
+        # Ensure std doesn't cause division by zero
+        std_safe = tf.maximum(self.std_val, self.epsilon)
+        
+        # Z-score normalization: (x - mean) / std
+        return (x - self.mean_val) / std_safe
+    
+    def get_config(self):
+        config = super().get_config()
+        config.update({
+            'epsilon': self.epsilon,
+        })
+        return config
+
+
+# -----------------------------------------------------
+# Time Series Conv1D+LSTM Summary Network for SIR
+# -----------------------------------------------------
+
+class TimeSeriesConvLSTM(tf.keras.layers.Layer):
+    """Conv1D on time axis, then LSTM for time series processing.
+    
+    For SIR model with single-channel data (d_x=1).
+    Architecture:
+    1. Apply Conv1D on the single channel
+    2. Pass through LSTM to get summary features
+    """
+    
+    def __init__(self, num_conv_filters=32, lstm_units=64, kernel_size=10, **kwargs):
+        super(TimeSeriesConvLSTM, self).__init__(**kwargs)
+        self.num_conv_filters = num_conv_filters
+        self.lstm_units = lstm_units
+        self.kernel_size = kernel_size
+        
+        # Single Conv1D for SIR (only d_x=1 channel)
+        self.conv = Conv1D(
+            filters=num_conv_filters,
+            kernel_size=kernel_size,
+            activation='relu',
+            padding='same'
+        )
+        
+        # LSTM after convolution
+        self.lstm = LSTM(lstm_units, return_sequences=False)
+    
+    def call(self, x, training=None):
+        """Forward pass with convolution then LSTM.
+        
+        Args:
+            x: Input tensor of shape (batch_size, time_steps, 1)
+        
+        Returns:
+            Output of shape (batch_size, lstm_units)
+        """
+        # Apply Conv1D
+        conv_out = self.conv(x, training=training)  # (B, T, filters)
+        
+        # Pass through LSTM
+        lstm_output = self.lstm(conv_out, training=training)  # (B, lstm_units)
+        
+        return lstm_output
+
+
+# -----------------------------------------------------
+# Conv+LSTM Summary Network for SIR 
+# -----------------------------------------------------
+
+class SummaryNetwork(keras.layers.Layer):
+    """Conv1D+LSTM-based time series summarization for SIR model.
+    
+    Compresses SIR time series into fixed-length summary statistics.
+    Includes z-score standardization layer for improved feature scaling.
+    Compatible with MCMC refinement.
     
     Args:
         summary_dim (int): Dimension of output summary statistics
-        hidden_units (int): Number of hidden units in dense layers
-        dropout_rate (float): Dropout rate for regularization
+        num_conv_filters (int): Number of Conv1D filters
+        lstm_units (int): Number of LSTM units
+        kernel_size (int): Conv1D kernel size
+        mean (numpy array): Mean values for standardization
+        std (numpy array): Std values for standardization
     """
     
     def __init__(
         self,
         summary_dim=8,
-        hidden_units=64,
-        dropout_rate=0.1,
+        num_conv_filters=32,
+        lstm_units=64,
+        kernel_size=15,
+        mean=None,
+        std=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.summary_dim = summary_dim
-        self.hidden_units = hidden_units
-        self.dropout_rate = dropout_rate
+        self.num_conv_filters = num_conv_filters
+        self.lstm_units = lstm_units
+        self.kernel_size = kernel_size
         
-        # Bidirectional LSTM for capturing temporal patterns both ways
-        self.bilstm = keras.layers.Bidirectional(
-            keras.layers.LSTM(hidden_units, return_sequences=True, dropout=dropout_rate)
+        # Sub-components
+        # Standardization layer with computed mean and std
+        self.standardizer = StandardizationLayer(mean=mean, std=std)
+        
+        self.conv_lstm = TimeSeriesConvLSTM(
+            num_conv_filters=num_conv_filters,
+            lstm_units=lstm_units,
+            kernel_size=kernel_size,
         )
-        
-        # Attention-based weighting for non-zero regions
-        # Uses dense layers to learn importance scores
-        self.attention_dense1 = keras.layers.Dense(hidden_units, activation="relu")
-        self.attention_dense2 = keras.layers.Dense(1, activation="sigmoid")
-        
-        # Multi-scale feature extractors
-        # Local scale: uses small convolution
-        self.local_conv = keras.layers.Conv1D(
-            filters=hidden_units,
-            kernel_size=5,
-            padding="same",
-            activation="relu"
-        )
-        
-        # Regional scale: uses larger convolution
-        self.regional_conv = keras.layers.Conv1D(
-            filters=hidden_units,
-            kernel_size=15,
-            padding="same",
-            activation="relu",
-            dilation_rate=2
-        )
-        
-        # Layer normalization
-        self.norm1 = LayerNormalization()
-        self.norm2 = LayerNormalization()
-        
-        # Feature aggregation layers
-        self.agg_dense1 = keras.layers.Dense(hidden_units, activation="relu")
-        self.agg_dropout = keras.layers.Dropout(dropout_rate)
-        self.agg_dense2 = keras.layers.Dense(summary_dim)
+        self.summary_output = keras.layers.Dense(summary_dim)
     
-    def call(self, time_series, training=False):
+    def call(self, time_series, **kwargs):
         """Process SIR time series to generate summary statistics.
         
         Args:
-            time_series (tf.Tensor): Input tensor of shape (batch_size, T, 1)
-            training (bool): Whether in training mode
-            
+            time_series: Input tensor of shape (batch_size, time_steps, 1)
+            **kwargs: Additional arguments (training mode, etc.)
+        
         Returns:
-            tf.Tensor: Summary statistics of shape (batch_size, summary_dim)
+            Summary statistics of shape (batch_size, summary_dim)
         """
-        # Ensure float32
-        time_series = tf.cast(time_series, tf.float32)
+        # Handle 4D tensor case (from BayesFlow configurator)
+        if len(time_series.shape) == 4:
+            time_series = tf.squeeze(time_series, axis=1)
         
-        # ========== Path 1: Bidirectional LSTM with Attention ==========
-        # Use BiLSTM to capture temporal dependencies in both directions
-        lstm_out = self.bilstm(time_series, training=training)  # (batch, T, 2*hidden)
+        # Get training mode
+        training = kwargs.get("training", False)
         
-        # Learn attention weights based on magnitude
-        # Penalize zero-regions, emphasize non-zero regions
-        attention_scores = self.attention_dense1(lstm_out, training=training)
-        attention_scores = self.attention_dense2(attention_scores, training=training)  # (batch, T, 1)
+        # Apply standardization: z-score normalization
+        x = self.standardizer(time_series)
         
-        # Apply attention: higher weight for non-zero regions
-        lstm_attended = lstm_out * attention_scores
+        # Process through Conv1D and LSTM
+        x = self.conv_lstm(x, training=training)
         
-        # Global statistics from attended sequence
-        lstm_mean = tf.reduce_mean(lstm_attended, axis=1)  # (batch, 2*hidden)
-        lstm_max = tf.reduce_max(lstm_attended, axis=1)
-        lstm_min = tf.reduce_min(lstm_attended, axis=1)
-        
-        # ========== Path 2: Multi-scale Convolution Analysis ==========
-        # Extract features at different temporal scales
-        
-        # Local features (short-term variations)
-        local_feat = self.local_conv(time_series)
-        local_feat = self.norm1(local_feat)
-        local_mean = tf.reduce_mean(local_feat, axis=1)
-        local_max = tf.reduce_max(local_feat, axis=1)
-        
-        # Regional features (medium-term trends)
-        regional_feat = self.regional_conv(time_series)
-        regional_feat = self.norm2(regional_feat)
-        regional_mean = tf.reduce_mean(regional_feat, axis=1)
-        regional_max = tf.reduce_max(regional_feat, axis=1)
-        
-        # ========== Path 3: Statistical Features ==========
-        # Directly compute statistical moments
-        ts_mean = tf.reduce_mean(time_series, axis=1)
-        ts_std = tf.math.reduce_std(time_series, axis=1)
-        ts_max = tf.reduce_max(time_series, axis=1)
-        ts_min = tf.reduce_min(time_series, axis=1)
-        
-        # Count non-zero elements (sparsity indicator)
-        non_zero_count = tf.reduce_sum(
-            tf.cast(time_series > 1e-6, tf.float32), 
-            axis=1
-        )
-        sparsity = non_zero_count / tf.cast(tf.shape(time_series)[1], tf.float32)
-        
-        # Log-space statistics for tail behavior
-        # Apply log1p to capture sparse tail dynamics
-        log_ts = tf.math.log1p(time_series)
-        log_mean = tf.reduce_mean(log_ts, axis=1)
-        log_std = tf.math.reduce_std(log_ts, axis=1)
-        
-        # ========== Combine all features ==========
-        all_features = tf.concat(
-            [
-                lstm_mean, lstm_max, lstm_min,
-                local_mean, local_max,
-                regional_mean, regional_max,
-                ts_mean, ts_std, ts_max, ts_min,
-                sparsity,
-                log_mean, log_std,
-            ],
-            axis=1
-        )
-        
-        # Aggregate through dense layers
-        aggregated = self.agg_dense1(all_features, training=training)
-        aggregated = self.agg_dropout(aggregated, training=training)
-        summary = self.agg_dense2(aggregated)
+        # Generate summary statistics
+        summary = self.summary_output(x)
         
         return summary
-    
     def get_config(self):
-        """Get layer configuration for serialization."""
+        """Configuration for serialization."""
         config = super().get_config()
-        config.update(
-            {
-                "summary_dim": self.summary_dim,
-                "hidden_units": self.hidden_units,
-                "dropout_rate": self.dropout_rate,
-            }
-        )
+        config.update({
+            "summary_dim": self.summary_dim,
+            "num_conv_filters": self.num_conv_filters,
+            "lstm_units": self.lstm_units,
+            "kernel_size": self.kernel_size,
+            "dropout_rate": self.dropout_rate,
+        })
         return config
 
-
-# -----------------------------
-# Neural Network Definition
-# -----------------------------
-
-
 class NN(keras.Model):
-    """Neural network model for SIR parameter estimation using MMD loss (NOT SliceMMD)."""
+    """Neural network model for SIR parameter estimation using MMD loss."""
 
     def __init__(self, G, T, iteration_index, **kwargs):
         super(NN, self).__init__(**kwargs)
@@ -457,6 +579,9 @@ class NN(keras.Model):
         return {"loss": self.total_loss_tracker.result()}
 
 
+# ============================================================================
+# 4. Running Experiments
+# ============================================================================
 def run_experiments(it):
     """Main function to run SIR parameter estimation experiments with MMD.
 
@@ -468,19 +593,42 @@ def run_experiments(it):
     obs_xs = np.load(file_path)  # Shape: (n, d_x)
     x_target = obs_xs.reshape(1, n, d_x)  # Reshape for model input
 
-    # -----------------------------
-    # Summary Network Definition
-    # -----------------------------
-    gru_units = 64
-    summary_dim = p
+    # Load training data first to compute standardization parameters
+    file_path = os.path.join(current_dir, "data", f"x_train_{it}.npy")
+    x_train_full = np.load(file_path)
+    
+    # Extract X data for standardization
+    # x_train_full format: [Theta_1, X_1, Theta_2, X_2, ...] flattened
+    # Total columns: d + n*d_x = 2 + 200*1 = 202
+    num_samples = x_train_full.shape[0]
+    X_train = x_train_full[:, d:d+n*d_x].reshape(num_samples, n, d_x)
+    
+    print(f"Data loaded: X_train shape {X_train.shape}")
+    
+    # -----------------------------------------------------
+    # Initialize Time Series Standardizer
+    # -----------------------------------------------------
+    standardizer = TimeSeriesStandardizer(epsilon=1e-8)
+    standardizer.fit(X_train)
+    mean_vals, std_vals = standardizer.get_params()['mean'], standardizer.get_params()['std']
+    print(f"Standardization parameters:")
+    print(f"  Mean: {mean_vals}")
+    print(f"  Std: {std_vals}")
 
-    # -----------------------------
-    # Summary Network: Adaptive Multi-Scale for SIR
-    # Replaces GRU with multi-scale architecture
-    # -----------------------------
-
-    T = AdaptiveMultiScaleSummary(summary_dim=summary_dim, hidden_units=gru_units, dropout_rate=0.1)
-
+    # -----------------------------------------------------
+    # Summary Network Definition with Standardization
+    # -----------------------------------------------------
+    # Create Conv+LSTM Summary Network with standardization
+    T = SummaryNetwork(
+        summary_dim=summary_dim,
+        num_conv_filters=num_conv_filters,
+        lstm_units=lstm_units,
+        kernel_size=kernel_size,
+        mean=mean_vals,
+        std=std_vals,
+    )
+    T.build(input_shape=(None, n, d_x))
+    
     # -----------------------------
     # Generator Network Definition
     # -----------------------------
@@ -528,12 +676,13 @@ def run_experiments(it):
 
     nn.compile(optimizer=nn_optimizer, run_eagerly=False)
 
-    # load training data
-    file_path = os.path.join(current_dir, "data", f"x_train_{it}.npy")
-    x_train = np.load(file_path)
+    # Use training data already loaded (x_train_full)
+    # x_train_full already contains [Theta, flattened_X] format
+    x_train = x_train_full
 
     train_time_start = time.time()
 
+    # For Conv+LSTM Summary Network, use tuple format (Theta, X)
     nn.fit(
         x_train,
         epochs=epochs,
@@ -547,14 +696,14 @@ def run_experiments(it):
         "%H:%M:%S", time.gmtime(train_time_end - train_time_start)
     )
 
-    # delete x_train
+    # Clean up
     del x_train
     gc.collect()
 
     # plot and save losses
     plt.figure()
     plt.plot(loss_history.epoch_losses)
-    plt.title("MMD Training Loss Curve")
+    plt.title("Training Loss Curve")
     plt.xlabel("Epoch")
     plt.ylabel("Loss")
     loss_plot_path = os.path.join(fig_folder, f"training_loss_lr_{default_lr}_{it}.png")
@@ -600,8 +749,8 @@ def run_experiments(it):
     true_ps = [0.41, 0.12]
 
     x_limits = {
-        0: (0, 0.6),
-        1: (0, 0.3),
+        0: (0.3, 0.6),
+        1: (0, 0.2),
     }
     for j, ax in enumerate(axs):
         ax.set_xlim(x_limits[j])
@@ -699,8 +848,8 @@ def run_experiments(it):
 
         # Define x-axis limits for each parameter
         x_limits = {
-            0: (0, 0.8),
-            1: (0, 0.3),
+        0: (0.3, 0.6),
+        1: (0, 0.2),
         }
 
         for j in range(d):

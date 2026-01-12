@@ -1,9 +1,12 @@
-# -----------------------------
-# SIR Model with BayesFlow Inference
-# -----------------------------
-# This file implements a Susceptible-Infected-Recovered (SIR) model with Bayesian inference
-# using the BayesFlow framework. It includes model definitions, training procedures,
-# and MCMC refinement for parameter estimation.
+"""
+This file implements the BayesFlow (BF) method for the SIR model.
+Key functionalities:
+1. Define simulation hyperparameters and the SIR model simulator.
+2. Build a neural summary network (CNN+LSTM) and an invertible inference network (Coupling Flows).
+3. Train the amortized posterior using BayesFlow's training utilities.
+4. Use the learned summary statistics for posterior refinement via ABC-MCMC.
+5. Summarize and save experimental results.
+"""
 # -----------------------------
 # Imports and Dependencies
 # -----------------------------
@@ -37,11 +40,9 @@ from bayesflow.helper_networks import EquivariantModule, InvariantModule, MultiC
 import pickle
 from scipy.stats import beta
 
-
-
-# -----------------------------
-# Model Parameters
-# -----------------------------
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 N = 12800  # Population size
 T_steps = 100  # Number of time steps 
 dt = 0.5  # Time interval between observations
@@ -61,7 +62,7 @@ Np = 1000  # Number of theta estimates to generate
 # Summary Network parameters
 num_conv_filters =  16
 lstm_units = 32
-kernel_size = 10 # 5 # 15的时候看上去有位移，是不是要更大一些？（像那个blog写的一样）
+kernel_size = 10 
 summary_dim = p
 
 
@@ -104,6 +105,8 @@ os.makedirs(gif_folder, exist_ok=True)
 bf_ps_folder = "bf_ps"
 os.makedirs(bf_ps_folder, exist_ok=True)
 
+quan1_record_csv = "quan1_record.csv" # If applicable or define directory logic
+
 debug_txt_path = os.path.join(current_dir, "bf_debug.txt")
 
 # -----------------------------
@@ -113,7 +116,10 @@ rng = np.random
 true_ps = np.array([0.41, 0.12])
 true_ps_tf = tf.constant([0.41, 0.12], dtype=tf.float32)
 
-# SIR Model Components
+
+# ============================================================================
+# 2. SIR Model Components (Prior & Forward Simulation)
+# ============================================================================
 
 
 # Prior distribution function to generate parameters
@@ -149,17 +155,16 @@ def generate_observation(theta, T, dt=dt):
              dt=0.5: observation every 0.5 unit time (2x sampling frequency)
     """
     # Add dimension check and reshape
-    theta = np.atleast_2d(theta)  # 确保输入是二维数组
+    theta = np.atleast_2d(theta) 
     lambda_ = theta[:, 0]
     mu_ = theta[:, 1]
-    batch_size = theta.shape[0]  # 获取当前批次大小
+    batch_size = theta.shape[0]  
 
-    # 修改为批量初始化
     N_German = 83000000
     # sample initial infected from Gamma distribution (2, 20)
     I = np.random.gamma(2, 20, size=batch_size) / N_German  #  prior from bayesflow examples
 
-    # I = beta.rvs(1, 100, size=batch_size)  # 添加size参数
+    # I = beta.rvs(1, 100, size=batch_size)  
     S = 1 - I
     R = np.zeros_like(I)
     sigma = 0.03
@@ -185,7 +190,7 @@ def generate_observation(theta, T, dt=dt):
             R = R + mu_ * I * dt
         
         # Record observation after all internal steps
-        white_noise = np.random.normal(0, sigma, size=batch_size)  # 批量生成噪声
+        white_noise = np.random.normal(0, sigma, size=batch_size)  
         I_new_obs = (1 + white_noise) * I_new
         I_new_obs = np.clip(I_new_obs, 0.0, 1.0)
         I_new_obs_list.append(I_new_obs)
@@ -219,11 +224,9 @@ def _simulator(theta):
     return tf.reshape(X, [theta.shape[0], n, d_x])
 
 
-
-# =====================================================
-# Time Series Standardization
-# =====================================================
-
+# ============================================================================
+# 3. Summary Network
+# ============================================================================
 class TimeSeriesStandardizer:
     """
     Compute and store standardization parameters (mean and std) for time series data.
@@ -338,9 +341,9 @@ class StandardizationLayer(tf.keras.layers.Layer):
         return (x - self.mean_val) / std_safe
 
 
-# =====================================================
-# Time Series Conv1D+LSTM for SIR (single channel)
-# =====================================================
+# -----------------------------------------------------
+# Time Series Conv1D+LSTM Summary Network for SIR
+# -----------------------------------------------------
 
 class TimeSeriesConvLSTM(keras.layers.Layer):
     """Conv1D on time axis, then LSTM for time series processing.
@@ -386,9 +389,9 @@ class TimeSeriesConvLSTM(keras.layers.Layer):
         return lstm_output
 
 
-# =====================================================
-# Conv+LSTM Summary Network for SIR (BayesFlow Compatible)
-# =====================================================
+# -----------------------------------------------------
+# Conv+LSTM Summary Network for SIR 
+# -----------------------------------------------------
 
 class SummaryNetwork(keras.layers.Layer):
     """Conv1D+LSTM-based time series summarization for SIR model.
@@ -473,8 +476,10 @@ class SummaryNetwork(keras.layers.Layer):
         })
         return config
 
+# ============================================================================
+# 4. Running Experiments
+# ============================================================================
 
-## run experiment
 def run_experiments(it):
     
     dtype = np.float32
@@ -489,9 +494,9 @@ def run_experiments(it):
     # Extract X data for standardization computation
     X_train = x_train_bf["sim_data"]  # Shape: (num_samples, n, d_x)
     
-    # =====================================================
+    # -----------------------------------------------------
     # Initialize Time Series Standardizer
-    # =====================================================
+    # -----------------------------------------------------
     standardizer = TimeSeriesStandardizer(epsilon=1e-8)
     standardizer.fit(X_train)
     mean_vals, std_vals = standardizer.get_params()['mean'], standardizer.get_params()['std']
@@ -501,13 +506,13 @@ def run_experiments(it):
 
     gru_units = 64
 
-    # Generate training set
     prior = bf.simulation.Prior(prior_fun=_Prior)
     simulator = bf.simulation.Simulator(simulator_fun=_simulator)
     bayesflow = bf.simulation.GenerativeModel(prior=prior, simulator=simulator)
 
-    # Conv+LSTM Summary Network for SIR (replacing GRUSummary)
-    # Note: d_x=1 for SIR (only infected count), so only 1 Conv1D needed
+    # -----------------------------
+    # Summary Network Definition 
+    # -----------------------------
     summary_net = SummaryNetwork(
         summary_dim=p,
         num_conv_filters=num_conv_filters,
@@ -682,75 +687,6 @@ def run_experiments(it):
     for i in range(d):
         theta_i_gif_folder = os.path.join(temp_gif_folder, f"theta_{i+1}")
         os.makedirs(theta_i_gif_folder, exist_ok=True)
-
-    # -----------------------------
-    # Plotting Function Definition
-    # -----------------------------
-    # Plot estimated proposals every 10 steps
-    def plot(Theta_seq, bf_ps, true_ps, temp_gif_folder, steps, truncate_window=1):
-
-        # Truncate the sequence to the last few proposals
-        Theta_seq1 = tf.concat(Theta_seq[steps - truncate_window : (steps)], axis=0)
-        Theta_est = Theta_seq1
-
-        # 绘图
-        sns.set_style("whitegrid")
-
-        x_limits = {
-        0: (0.3, 0.6),
-        1: (0, 0.2),
-        }
-
-        for j in range(d):
-
-            temp_j_gif_folder = os.path.join(temp_gif_folder, f"theta_{j + 1}")
-            os.makedirs(temp_j_gif_folder, exist_ok=True)
-
-            # Create a new figure
-            sns.set_style("whitegrid")
-            fig, ax = plt.subplots(figsize=(6, 4))
-
-            if j in x_limits:
-                ax.set_xlim(x_limits[j])
-                ax.set_xticks(np.linspace(x_limits[j][0], x_limits[j][1], 5))
-
-            # plot the KDE for the current parameter
-            sns.kdeplot(
-                bf_ps[:, j],
-                ax=ax,
-                fill=False,
-                label="BF",
-                color="blue",
-                linewidth=1,
-                linestyle="-",
-            )
-            sns.kdeplot(
-                Theta_est[:, j],
-                ax=ax,
-                fill=False,
-                label="BF+ABC-MCMC",
-                color="green",
-                linewidth=1,
-                linestyle="-",
-            )
-            # Add a vertical line to indicate the true parameter value
-            ax.axvline(true_ps[j], color="r", linestyle="--", linewidth=1)
-            low, high, _ = credible_interval(bf_ps, true_params=true_ps)
-            low_refined, high_refined, _ = credible_interval(Theta_est, true_params=true_ps)
-            ax.axvline(low[j], color="b", linestyle="--", linewidth=1)
-            ax.axvline(high[j], color="b", linestyle="--", linewidth=1)
-            ax.axvline(low_refined[j], color="g", linestyle="--", linewidth=1)
-            ax.axvline(high_refined[j], color="g", linestyle="--", linewidth=1)
-            # Set title and labels
-            ax.set_title(f"theta{j + 1} distributionat step {steps}")
-            ax.set_xlabel(f"theta{j + 1}")
-            ax.set_ylabel("Density")
-            ax.legend()
-            # Save the figure
-            graph_file = os.path.join(
-                temp_j_gif_folder, f"sir_bf_theta_{j+1}_steps_{steps}.png"
-            )
-            plt.savefig(graph_file)
 
     # -----------------------------
     # Function to Generate Initial MCMC Proposals
@@ -987,6 +923,10 @@ def run_experiments(it):
     )
 
 
+#=============================================
+#5. Main Execution Loop and Results Collection
+#=============================================
+
 csv_file = "bf_sir_result1.csv"
 credible_interval_file = "bf_sir_credible_interval1.csv"
 
@@ -1099,9 +1039,7 @@ for it in range(100):
 
 
 # ==================== SUMMARY STATISTICS ====================
-# 计算全部试验的统计摘要
 
-# 辅助函数：HMS 转秒
 def _hms_to_seconds(hms: str) -> float:
     try:
         h, m, s = hms.split(":")
@@ -1109,11 +1047,11 @@ def _hms_to_seconds(hms: str) -> float:
     except Exception:
         return 0.0
 
-# 辅助函数：秒 转 HMS
+
 def _seconds_to_hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
 
-# 初始化统计列表
+
 train_time_seconds_list = []
 refined_time_seconds_list = []
 bias_list = []
@@ -1127,12 +1065,12 @@ coverage_param2_refined_list = []
 ci_len_lists = [[], []]
 ci_len_refined_lists = [[], []]
 
-# 从 CSV 文件读取数据进行统计
+
 with open(csv_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
-        if len(row) >= 16:  # 新增 coverage rate 和 per-param coverage 列
+        if len(row) >= 16:  #
             try:
                 train_time_seconds_list.append(_hms_to_seconds(row[1]))
                 refined_time_seconds_list.append(_hms_to_seconds(row[2]))
@@ -1147,10 +1085,9 @@ with open(csv_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 从 credible_interval_file 读取 CI 长度数据
 with open(credible_interval_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 5:
             try:
@@ -1163,7 +1100,6 @@ with open(credible_interval_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 计算统计指标
 avg_train_time_str = _seconds_to_hms(float(np.mean(train_time_seconds_list)) if train_time_seconds_list else 0.0)
 avg_refined_time_str = _seconds_to_hms(float(np.mean(refined_time_seconds_list)) if refined_time_seconds_list else 0.0)
 
@@ -1172,11 +1108,9 @@ avg_refined_bias = float(np.mean(refined_bias_list)) if refined_bias_list else f
 median_bias = float(np.median(bias_list)) if bias_list else float("nan")
 median_refined_bias = float(np.median(refined_bias_list)) if refined_bias_list else float("nan")
 
-# 新增 coverage rate 统计
 avg_coverage_rate_bf = float(np.mean(coverage_rate_bf_list)) if coverage_rate_bf_list else float("nan")
 avg_coverage_rate_refined = float(np.mean(coverage_rate_refined_list)) if coverage_rate_refined_list else float("nan")
 
-# 单参数 coverage rate 统计
 avg_coverage_param1_bf = float(np.mean(coverage_param1_bf_list)) if coverage_param1_bf_list else float("nan")
 avg_coverage_param2_bf = float(np.mean(coverage_param2_bf_list)) if coverage_param2_bf_list else float("nan")
 avg_coverage_param1_refined = float(np.mean(coverage_param1_refined_list)) if coverage_param1_refined_list else float("nan")
@@ -1185,7 +1119,6 @@ avg_coverage_param2_refined = float(np.mean(coverage_param2_refined_list)) if co
 avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
 avg_ci_ref_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_refined_lists]
 
-# 创建总结文件
 summary_file = "sir_bf_summary.csv"
 with open(summary_file, "w", newline="") as f:
     writer = csv.writer(f)

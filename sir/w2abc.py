@@ -1,8 +1,14 @@
-# SIR Model Posterior Estimation using Wasserstein ABC
-# This script implements posterior estimation for SIR model parameters
-# using Wasserstein distance-based Approximate Bayesian Computation
-# refer https://github.com/seyni-diop/Bayesian-Learning-Project-Wasserstein-ABC/blob/master/WBAC_project.ipynb
-
+"""
+This file implements the W2-ABC (Wasserstein Distance-based ABC) for the SIR model.
+Key functionalities:
+1. Define simulation hyperparameters and the SIR forward model.
+2. Calculate the Wasserstein distance between time series using the Curve Matching Distance (CMD).
+3. Perform ABC rejection sampling based on the Wasserstein distance to estimate posterior parameters.
+4. Summarize and save experimental results.
+"""
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 # -----------------------------
 # Imports and Dependencies
 # ----------------------------- 
@@ -22,9 +28,6 @@ from scipy.stats import beta
 import csv
 import sys
 
-# -----------------------------
-# Configuration Parameters
-# ----------------------------- 
 # Model parameters
 N = 12800  # Total population
 T_steps = 100  # Number of time steps
@@ -60,9 +63,9 @@ truth_color = "#FF6B6B"
 est_color = "#4D96FF"
 upper_labels = ["\\theta_1", "\\theta_2"]
 
-# ========================
-# SIR Model Definition
-# ========================
+# ============================================================================
+# 2. SIR Model Components (Prior & Forward Simulation)
+# ============================================================================
 
 
 class sir_prior:
@@ -180,9 +183,9 @@ def sir_sampler(theta, T_steps):
     return sir_observation
 
 
-# ==========================================
-# Wasserstein Distance Calculation
-# ==========================================
+# ============================================================================
+# 3. Wasserstein Distance & ABC Inference Logic
+# ============================================================================
 def t_fast_wasserstein(p, penalty_lambda):
     """
     Wasserstein distance for time series
@@ -235,11 +238,6 @@ def t_fast_wasserstein(p, penalty_lambda):
     return distance
 
 
-# ==========================================
-# Wasserstein ABC Algorithm
-# ==========================================
-
-
 # reject sampling
 def reject_sampling(y_true, y_sampler, prior, distance, n_samples, threshold):
     """
@@ -275,11 +273,9 @@ def reject_sampling(y_true, y_sampler, prior, distance, n_samples, threshold):
     return np.array(theta_list), accp_rate
 
 
-# ========================
-# run SMC or reject sampling
-# ========================
-
-
+# ============================================================================
+# 4. Experiments Execution
+# ============================================================================
 def run_w2abc(it):
     """
     Inputs
@@ -416,9 +412,10 @@ def run_w2abc(it):
     )
 
 
-# ========================================
-# CSV File Setup
-# ========================================
+# ============================================================================
+# 5. Summary Statistics & Results Analysis
+# ============================================================================
+
 
 csv_file = "w2_sir_result1.csv"
 credible_interval_file = "w2_sir_credible_interval1.csv"
@@ -492,7 +489,6 @@ for it in range(100):
 # SUMMARY STATISTICS
 # ==========================================
 
-# 辅助函数：HMS 转秒
 def _hms_to_seconds(hms: str) -> float:
     try:
         h, m, s = hms.split(":")
@@ -500,11 +496,9 @@ def _hms_to_seconds(hms: str) -> float:
     except Exception:
         return 0.0
 
-# 辅助函数：秒 转 HMS
 def _seconds_to_hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
 
-# 初始化统计列表
 run_time_seconds_list = []
 bias_list = []
 coverage_rate_w2abc_list = []
@@ -512,10 +506,9 @@ coverage_param1_w2abc_list = []
 coverage_param2_w2abc_list = []
 ci_len_lists = [[], []]
 
-# 从 CSV 文件读取数据进行统计
 with open(csv_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 9:
             try:
@@ -527,10 +520,9 @@ with open(csv_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 从 credible_interval_file 读取 CI 长度数据
 with open(credible_interval_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 3:
             try:
@@ -540,22 +532,18 @@ with open(credible_interval_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 计算统计指标
 avg_run_time_str = _seconds_to_hms(float(np.mean(run_time_seconds_list)) if run_time_seconds_list else 0.0)
 
 avg_bias = float(np.mean(bias_list)) if bias_list else float("nan")
 median_bias = float(np.median(bias_list)) if bias_list else float("nan")
 
-# Coverage rate 统计
 avg_coverage_rate_w2abc = float(np.mean(coverage_rate_w2abc_list)) if coverage_rate_w2abc_list else float("nan")
 
-# 单参数 coverage rate 统计
 avg_coverage_param1_w2abc = float(np.mean(coverage_param1_w2abc_list)) if coverage_param1_w2abc_list else float("nan")
 avg_coverage_param2_w2abc = float(np.mean(coverage_param2_w2abc_list)) if coverage_param2_w2abc_list else float("nan")
 
 avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
 
-# 创建总结文件
 summary_file = "w2_sir_summary.csv"
 with open(summary_file, "w", newline="") as f:
     writer = csv.writer(f)

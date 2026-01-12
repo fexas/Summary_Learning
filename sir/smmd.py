@@ -1,10 +1,12 @@
-# SIR Model with Neural Network and MCMC Refinement
-# This script implements a stochastic SIR model with neural network parameter estimation
-# followed by MCMC refinement for improved posterior sampling.
+"""
+This file implements the Sliced MMD-based summary learning for the SIR model.
+Key functionalities:
+1. Define simulation hyperparameters and the SIR forward model.
+2. Build a CNN+LSTM network to learn summary statistics using the Sliced MMD loss.
+3. Use the learned summary statistics for posterior refinement via ABC-MCMC.
+4. Summarize and save experimental results.
+"""
 
-# -----------------------------
-# Imports and Dependencies
-# -----------------------------
 import os
 import gc
 import numpy as np
@@ -21,15 +23,18 @@ import time
 from tensorflow.keras.layers import LayerNormalization, LSTM, Conv1D
 from scipy.stats import beta
 
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 physical_devices = tf.config.list_physical_devices("GPU")
 if physical_devices:
     try:
         tf.config.experimental.set_memory_growth(physical_devices[0], True)
-        print(f"成功配置GPU: {physical_devices[0]}")
+        print(f"Successfully Enabled GPU: {physical_devices[0]}")
     except RuntimeError as e:
-        print("GPU内存配置失败:", e)
+        print("GPU memory configuration failed:", e)
 
 # -----------------------------
 # Configuration Parameters
@@ -48,7 +53,7 @@ Q = 1  # Number of draws for penalty term
 # Neural Network parameters
 M = 50  # Number of theta estimates for MMD calculation
 n_samples_z = 20  # Number of unit vectors in S^{d-1} for slicing
-Np = 1000  # 20000  # Number of theta estimates to generate
+Np = 1000   # Number of theta estimates to generate
 batch_size = 256  # Batch size for neural network training
 default_lr = 0.002 # 0.003 # 0.001  # 0.00025  # 0.0005
 epochs = 600 
@@ -56,13 +61,13 @@ epochs = 600
 # Summary Network parameters
 num_conv_filters =  16
 lstm_units = 32
-kernel_size = 10 # 5 # 15的时候看上去有位移，是不是要更大一些？（像那个blog写的一样）
+kernel_size = 10 
 summary_dim = p
 
 # MCMC Parameters Setup
 Ns = 5  # Number of draws for empirical likelihood estimator
 N_proposal = Np # Number of proposals for MCMC (run N_proposal chains)
-burn_in = 99  # 199  # Number of burn-in steps
+burn_in = 99  # Number of burn-in steps
 n_samples = 1
 thin = 10
 
@@ -73,9 +78,9 @@ var_2 = (np.exp(0.4**2) - 1) * np.exp(2 * np.log(1/8) + 0.4**2)
 std_1 = np.sqrt(var_1)
 std_2 = np.sqrt(var_2)
 
-proposed_std = 0.5 # 0.2 
-quantile_level = 0.005 # 0.05 no difference with 0.01
-epsilon_upper_bound = 1000 # 0.02 
+proposed_std = 0.5 
+quantile_level = 0.005 
+epsilon_upper_bound = 1000 
 
 # color setting and upper labels
 truth_color = "#FF6B6B"
@@ -99,7 +104,7 @@ os.makedirs(gif_folder, exist_ok=True)
 ps_folder = "nn_ps"
 os.makedirs(ps_folder, exist_ok=True)
 
-debug_txt_path = "nn_debug.txt"  # Debug output file
+debug_txt_path = "nn_debug.txt"
 quan1_record_csv = "quan1_record.csv"
 
 # -----------------------------
@@ -114,19 +119,17 @@ true_ps_tf = tf.constant([0.41, 0.12], dtype=tf.float32)
 dtype = np.float32  
 
 
-# -----------------------------
-# SIR Model Functions
-# -----------------------------
+# ============================================================================
+# 2. SIR Model Components (Prior & Forward Simulation)
+# ============================================================================
 
 
 def prior(batch_size):
-    # lambda_ = np.random.uniform(0, 1, size=batch_size)  # 感染率
-    # mu_ = np.random.uniform(0, 1, size=batch_size)  # 恢复率
 
     lambda_ = np.random.lognormal(
         mean=np.log(0.4), sigma=0.5, size=batch_size
-    )  # 感染率
-    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  # 恢复率
+    )  
+    mu_ = np.random.lognormal(mean=np.log(1 / 8), sigma=0.4, size=batch_size)  
 
     theta = np.stack([lambda_, mu_], axis=1)
     return theta
@@ -144,17 +147,16 @@ def generate_observation(theta, T, dt=dt):
              dt=0.5: observation every 0.5 unit time (2x sampling frequency)
     """
     # Add dimension check and reshape
-    theta = np.atleast_2d(theta)  # 确保输入是二维数组
+    theta = np.atleast_2d(theta)  
     lambda_ = theta[:, 0]
     mu_ = theta[:, 1]
-    batch_size = theta.shape[0]  # 获取当前批次大小
+    batch_size = theta.shape[0] 
 
-    # 修改为批量初始化
     N_German = 83000000
     # sample initial infected from Gamma distribution (2, 20)
     I = np.random.gamma(2, 20, size=batch_size) / N_German  #  prior from bayesflow examples
 
-    # I = beta.rvs(1, 100, size=batch_size)  # 添加size参数
+    # I = beta.rvs(1, 100, size=batch_size)  
     S = 1 - I
     R = np.zeros_like(I)
     sigma = 0.03
@@ -180,7 +182,7 @@ def generate_observation(theta, T, dt=dt):
             R = R + mu_ * I * dt
         
         # Record observation after all internal steps
-        white_noise = np.random.normal(0, sigma, size=batch_size)  # 批量生成噪声
+        white_noise = np.random.normal(0, sigma, size=batch_size)  
         I_new_obs = (1 + white_noise) * I_new
         I_new_obs = np.clip(I_new_obs, 0.0, 1.0)
         I_new_obs_list.append(I_new_obs)
@@ -195,11 +197,9 @@ def generate_dataset(theta_candidate, T, dt=dt):
     return X
 
 
-
-# =====================================================
-# Time Series Standardization
-# =====================================================
-
+# ============================================================================
+# 3. Summary Network
+# ============================================================================
 class TimeSeriesStandardizer:
     """
     Compute and store standardization parameters (mean and std) for time series data.
@@ -346,9 +346,9 @@ class StandardizationLayer(tf.keras.layers.Layer):
         return config
 
 
-# =====================================================
+# -----------------------------------------------------
 # Time Series Conv1D+LSTM Summary Network for SIR
-# =====================================================
+# -----------------------------------------------------
 
 class TimeSeriesConvLSTM(tf.keras.layers.Layer):
     """Conv1D on time axis, then LSTM for time series processing.
@@ -394,9 +394,9 @@ class TimeSeriesConvLSTM(tf.keras.layers.Layer):
         return lstm_output
 
 
-# =====================================================
-# Conv+LSTM Summary Network for SIR (BayesFlow Compatible)
-# =====================================================
+# -----------------------------------------------------
+# Conv+LSTM Summary Network for SIR 
+# -----------------------------------------------------
 
 class SummaryNetwork(keras.layers.Layer):
     """Conv1D+LSTM-based time series summarization for SIR model.
@@ -481,10 +481,6 @@ class SummaryNetwork(keras.layers.Layer):
         return config
 
 
-# =====================================================
-# DEPRECATED: Adaptive Multi-Scale Summary Network
-# =====================================================
-# Replaced by SummaryNetwork above
 
 
 # -----------------------------
@@ -493,7 +489,7 @@ class SummaryNetwork(keras.layers.Layer):
 
 
 class NN(keras.Model):
-    """Neural network model for SIR parameter estimation using MMD loss."""
+    """Neural network model for SIR parameter estimation using SMMD loss."""
 
     def __init__(self, G, T, iteration_index, **kwargs):
         super(NN, self).__init__(**kwargs)
@@ -506,129 +502,6 @@ class NN(keras.Model):
     def metrics(self):
         return [self.total_loss_tracker]
     
-
-    def MMD(self, theta, Gtheta):
-        """
-        Computes the Maximum Mean Discrepancy (MMD) between two sets of samples theta and Gtheta.
-        Args:
-            theta: [batch_size, d]
-            Gtheta: [batch_size, M, d]
-        """
-
-        bandwidth = tf.constant([3/(2*n), 1/(1*n), 1/(2*n)], "float32")
-        bandwidth = tf.reshape(bandwidth, (bandwidth.shape[0], 1, 1, 1))
-
-        theta_ = tf.expand_dims(theta, 1)  # (N,1,d)    
-
-        gg = tf.einsum("ijk,ikl->ijl", Gtheta, tf.transpose(Gtheta, perm=[0, 2, 1]))
-        gt = tf.einsum("ijk,ikl->ijl", Gtheta, tf.transpose(theta_, perm=[0, 2, 1]))
-
-        rg = tf.reduce_sum(tf.square(Gtheta), axis=2, keepdims=True)  # (N,M,1)
-        rt = tf.reduce_sum(tf.square(theta_), axis=2, keepdims=True)  # (N,1,1)
-
-        SE_gg = rg - 2 * gg + tf.transpose(rg, perm=[0, 2, 1])  # (N,M,M)
-        SE_gt = rg - 2 * gt + tf.transpose(rt, perm=[0, 2, 1])  # (N,M,1)
-
-        K_gg = tf.exp(-0.5 * tf.expand_dims(SE_gg, axis=0) / bandwidth)
-        K_gt = tf.exp(-0.5 * tf.expand_dims(SE_gt, axis=0) / bandwidth)
-
-        # mmd = tf.reduce_mean(K_gg) - 2 * tf.reduce_mean(K_gt)
-        mmd = tf.reduce_mean(K_gg) * M**2 / (M * (M - 1)) - 2 * tf.reduce_mean(K_gt)
-
-        return mmd
-
-    def MMD_alter2(self, theta, Gtheta, bandwidths=None, include_constant_term=False, scale=True):
-        """Unbiased RBF MMD^2 between Gtheta (M samples) and a degenerate target at theta.
-
-        For each item i in the batch, compares the empirical set {Gtheta[i, : , :]}
-        against a single target point theta[i, :]. Uses an unbiased estimator for the
-        model-model term (off-diagonal only) and the cross term averaged over M. The
-        target-target term is a constant for RBF kernels and is omitted by default
-        (no effect on gradients).
-
-        Args:
-            theta: Tensor of shape [B, d]
-            Gtheta: Tensor of shape [B, M, d]
-            bandwidths: Optional 1D tensor/list of RBF bandwidths. If None, uses
-                a multi-scale set: [1/(2n), 1/(5n), 1/(10n), 1/(20n)].
-            include_constant_term: If True, adds the constant E_tt term (=1 per bandwidth),
-                which does not affect gradients.
-            scale: bool, default True. If True, apply internal anisotropic scaling vector
-                defined in this function. Currently set to scale_vec = [1.0, 2.0] (length must
-                match d=2). This effectively increases the second dimension's distance weight
-                by 4x in the RBF kernel.
-
-        Returns:
-            Scalar tensor: mean over batch of the multi-scale unbiased MMD^2.
-        """
-        theta = tf.convert_to_tensor(theta, dtype=tf.float32)
-        Gtheta = tf.convert_to_tensor(Gtheta, dtype=tf.float32)
-
-        # Apply optional anisotropic scaling (ARD-style length-scale via input scaling)
-        if scale:
-            # Internal default per-dimension scaling; assumes d == 2
-            m2_lambd = (np.exp(0.5**2))*np.exp(2*np.log(0.4)+0.5**2)
-            m2_mu = (np.exp(0.4**2))*np.exp(2*np.log(1/8)+0.4**2)
-            scale_coef = np.sqrt(m2_lambd / m2_mu)
-            
-            scale_vec = tf.constant([1.0, scale_coef], dtype=tf.float32)
-            theta = theta * scale_vec  # [B, d] * [d]
-            Gtheta = Gtheta * scale_vec  # [B, M, d] * [d]
-
-        B = tf.shape(theta)[0]
-        M_ = tf.shape(Gtheta)[1]
-
-        if bandwidths is None:
-            bandwidths = tf.constant([
-                2.0 / n,
-                1.0 / n,
-                1.0 / (5.0 * n),
-            ], dtype=tf.float32)
-        else:
-            bandwidths = tf.cast(bandwidths, tf.float32)
-
-        # Pairwise squared distances among generated samples (per batch item)
-        # SE_gg[b] = (M x M)
-        GG = tf.matmul(Gtheta, Gtheta, transpose_b=True)                    # [B, M, M]
-        rg = tf.reduce_sum(tf.square(Gtheta), axis=2, keepdims=True)        # [B, M, 1]
-        SE_gg = rg - 2.0 * GG + tf.transpose(rg, perm=[0, 2, 1])            # [B, M, M]
-
-        # Off-diagonal mask
-        M_int = Gtheta.shape[1] if Gtheta.shape[1] is not None else None
-        if M_int is None:
-            # Create mask dynamically when M is only known at runtime
-            eye = tf.eye(M_, dtype=tf.float32)
-            mask_off = 1.0 - eye                                           # [M, M]
-        else:
-            mask_off = 1.0 - tf.eye(M_int, dtype=tf.float32)                # [M, M]
-
-        # Kernel values for model-model term, averaged off-diagonal per bandwidth
-        # K_gg has shape [K, B, M, M]
-        K_gg = tf.exp(-0.5 * tf.expand_dims(SE_gg, axis=0) / bandwidths[:, None, None, None])
-        K_gg_off = K_gg * mask_off[None, None, :, :]
-        denom = tf.cast(M_ * (M_ - 1), tf.float32)
-        E_gg = tf.reduce_sum(K_gg_off, axis=[2, 3]) / tf.maximum(denom, 1.0)  # [K, B]
-
-        # Cross term between generated samples and target point
-        theta_exp = tf.expand_dims(theta, axis=1)                           # [B, 1, d]
-        diff_gt = Gtheta - theta_exp                                        # [B, M, d]
-        SE_gt = tf.reduce_sum(tf.square(diff_gt), axis=2)                   # [B, M]
-        # K_gt: [K, B, M]
-        K_gt = tf.exp(-0.5 * tf.expand_dims(SE_gt, axis=0) / bandwidths[:, None, None])
-        E_gt = tf.reduce_mean(K_gt, axis=2)                                  # [K, B]
-
-        # Optional constant target-target term (per bandwidth it's 1.0 for RBF)
-        if include_constant_term:
-            E_tt = tf.ones_like(E_gg)                                       # [K, B]
-            mmd_by_bw = E_gg - 2.0 * E_gt + E_tt
-        else:
-            mmd_by_bw = E_gg - 2.0 * E_gt
-
-        # Average across bandwidths, then across batch
-        mmd_per_batch = tf.reduce_mean(mmd_by_bw, axis=0)                   # [B]
-        mmd = tf.reduce_mean(mmd_per_batch)                                 # scalar
-        return mmd
-
 
     def SliceMMD(self, theta, Gtheta, scale=True):
         
@@ -724,6 +597,9 @@ class NN(keras.Model):
 
         return {"loss": self.total_loss_tracker.result()}
 
+# ============================================================================
+# 4. Running Experiments
+# ============================================================================
 
 def run_experiments(it):
     """Main function to run SIR parameter estimation experiments.
@@ -748,9 +624,9 @@ def run_experiments(it):
     
     print(f"Data loaded: X_train shape {X_train.shape}")
     
-    # =====================================================
+    # -----------------------------------------------------
     # Initialize Time Series Standardizer
-    # =====================================================
+    # -----------------------------------------------------
     standardizer = TimeSeriesStandardizer(epsilon=1e-8)
     standardizer.fit(X_train)
     mean_vals, std_vals = standardizer.get_params()['mean'], standardizer.get_params()['std']
@@ -758,9 +634,9 @@ def run_experiments(it):
     print(f"  Mean: {mean_vals}")
     print(f"  Std: {std_vals}")
 
-    # =====================================================
-    # Summary Network Definition with Standardization
-    # =====================================================
+    # -----------------------------
+    # Summary Network Definition 
+    # -----------------------------
     # Create Conv+LSTM Summary Network with standardization
     T = SummaryNetwork(
         summary_dim=summary_dim,
@@ -1088,11 +964,6 @@ def run_experiments(it):
     # Function to Calculate Prior Density
     # -----------------------------
 
-    # def prior(theta):
-    #     """Calculate the prior density of the parameters"""
-    #     mask_ = tf.logical_and(theta >= 0.0, theta <= 1.0)
-    #     prior_ = tf.cast(tf.reduce_prod(tf.cast(mask_, "float32"), axis=-1), "float32")
-    #     return prior_
     
     def prior(theta):
         log_theta = tf.math.log(theta)
@@ -1105,10 +976,7 @@ def run_experiments(it):
 
 
     def simulate_summary_data(theta, nsims):
-        """Generate simulated data from the model and calculate summary statistics.
-        
-        Note: Conv+LSTM Summary Network expects (batch_size, n, d_x) shaped input.
-        """
+        """Generate simulated data from the model and calculate summary statistics."""
 
         sim_X = np.zeros((theta.shape[0], nsims, n, d_x))
 
@@ -1119,8 +987,6 @@ def run_experiments(it):
 
         TX_ = np.zeros((theta.shape[0], nsims, p))
         for j_sim in range(nsims):
-            # Conv+LSTM Summary Network call
-            # Input: (batch_size, n, d_x) where batch_size=theta.shape[0], n=100, d_x=1
             X_input = tf.convert_to_tensor(sim_X[:, j_sim, :, :], dtype=tf.float32)
             TX_[:, j_sim, :] = nn.T(X_input).numpy()
         TX_ = tf.convert_to_tensor(TX_, dtype=tf.float32)
@@ -1371,6 +1237,10 @@ with open(credible_interval_file, "w", newline="") as f:
         ]
     )
 
+#=============================================
+#5. Main Execution Loop and Results Collection
+#=============================================
+
 for it in range(100):  # 10 iterations with different learning rates
 
     (
@@ -1434,143 +1304,3 @@ for it in range(100):  # 10 iterations with different learning rates
             ]
         )
 
-
-# ==================== SUMMARY STATISTICS ====================
-# 计算全部试验的统计摘要
-
-# 辅助函数：HMS 转秒
-def _hms_to_seconds(hms: str) -> float:
-    try:
-        h, m, s = hms.split(":")
-        return int(h) * 3600 + int(m) * 60 + int(s)
-    except Exception:
-        return 0.0
-
-# 辅助函数：秒 转 HMS
-def _seconds_to_hms(seconds: float) -> str:
-    return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
-
-# 初始化统计列表
-train_time_seconds_list = []
-refined_time_seconds_list = []
-bias_list = []
-refined_bias_list = []
-coverage_rate_nn_list = []
-coverage_rate_refined_list = []
-coverage_param1_nn_list = []
-coverage_param2_nn_list = []
-coverage_param1_refined_list = []
-coverage_param2_refined_list = []
-ci_len_lists = [[], []]
-ci_len_refined_lists = [[], []]
-
-# 从 CSV 文件读取数据进行统计
-with open(csv_file, "r") as f:
-    reader = csv.reader(f)
-    next(reader)  # 跳过表头
-    for row in reader:
-        if len(row) >= 16:  # 新增 coverage rate 和 per-param coverage 列
-            try:
-                train_time_seconds_list.append(_hms_to_seconds(row[1]))
-                refined_time_seconds_list.append(_hms_to_seconds(row[2]))
-                bias_list.append(float(row[3]))
-                refined_bias_list.append(float(row[4]))
-                coverage_rate_nn_list.append(float(row[10]))
-                coverage_rate_refined_list.append(float(row[11]))
-                coverage_param1_nn_list.append(float(row[12]))
-                coverage_param2_nn_list.append(float(row[13]))
-                coverage_param1_refined_list.append(float(row[14]))
-                coverage_param2_refined_list.append(float(row[15]))
-            except (ValueError, IndexError):
-                pass
-
-# 从 credible_interval_file 读取 CI 长度数据
-with open(credible_interval_file, "r") as f:
-    reader = csv.reader(f)
-    next(reader)  # 跳过表头
-    for row in reader:
-        if len(row) >= 5:
-            try:
-                # CI lengths before refinement: indices 1-2
-                for i in range(2):
-                    ci_len_lists[i].append(float(row[i+1]))
-                # CI lengths after refinement: indices 3-4
-                for i in range(2):
-                    ci_len_refined_lists[i].append(float(row[i+3]))
-            except (ValueError, IndexError):
-                pass
-
-# 计算统计指标
-avg_train_time_str = _seconds_to_hms(float(np.mean(train_time_seconds_list)) if train_time_seconds_list else 0.0)
-avg_refined_time_str = _seconds_to_hms(float(np.mean(refined_time_seconds_list)) if refined_time_seconds_list else 0.0)
-
-avg_bias = float(np.mean(bias_list)) if bias_list else float("nan")
-avg_refined_bias = float(np.mean(refined_bias_list)) if refined_bias_list else float("nan")
-median_bias = float(np.median(bias_list)) if bias_list else float("nan")
-median_refined_bias = float(np.median(refined_bias_list)) if refined_bias_list else float("nan")
-
-# 新增 coverage rate 统计
-avg_coverage_rate_nn = float(np.mean(coverage_rate_nn_list)) if coverage_rate_nn_list else float("nan")
-avg_coverage_rate_refined = float(np.mean(coverage_rate_refined_list)) if coverage_rate_refined_list else float("nan")
-
-# 单参数 coverage rate 统计
-avg_coverage_param1_nn = float(np.mean(coverage_param1_nn_list)) if coverage_param1_nn_list else float("nan")
-avg_coverage_param2_nn = float(np.mean(coverage_param2_nn_list)) if coverage_param2_nn_list else float("nan")
-avg_coverage_param1_refined = float(np.mean(coverage_param1_refined_list)) if coverage_param1_refined_list else float("nan")
-avg_coverage_param2_refined = float(np.mean(coverage_param2_refined_list)) if coverage_param2_refined_list else float("nan")
-
-avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
-avg_ci_ref_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_refined_lists]
-
-# 创建总结文件
-summary_file = "sir_nn_summary.csv"
-with open(summary_file, "w", newline="") as f:
-    writer = csv.writer(f)
-    writer.writerow([
-        "Average_Run_Time",
-        "Average_Refined_Run_Time",
-        "Average_Bias",
-        "Average_Refined_Bias",
-        "Median_Bias",
-        "Median_Refined_Bias",
-        "Average_CI_Length_1",
-        "Average_CI_Length_2",
-        "Average_Refined_CI_Length_1",
-        "Average_Refined_CI_Length_2",
-        "Average_Coverage_Rate_NN",
-        "Average_Coverage_Rate_Refined",
-        "Average_Coverage_Param1_NN",
-        "Average_Coverage_Param2_NN",
-        "Average_Coverage_Param1_Refined",
-        "Average_Coverage_Param2_Refined",
-    ])
-    writer.writerow([
-        avg_train_time_str,
-        avg_refined_time_str,
-        avg_bias,
-        avg_refined_bias,
-        median_bias,
-        median_refined_bias,
-        avg_ci_lens[0] if len(avg_ci_lens) > 0 else float('nan'),
-        avg_ci_lens[1] if len(avg_ci_lens) > 1 else float('nan'),
-        avg_ci_ref_lens[0] if len(avg_ci_ref_lens) > 0 else float('nan'),
-        avg_ci_ref_lens[1] if len(avg_ci_ref_lens) > 1 else float('nan'),
-        avg_coverage_rate_nn,
-        avg_coverage_rate_refined,
-        avg_coverage_param1_nn,
-        avg_coverage_param2_nn,
-        avg_coverage_param1_refined,
-        avg_coverage_param2_refined,
-    ])
-
-print(f"\nSummary statistics saved to: {summary_file}")
-print(f"  Average Bias: {avg_bias:.6f}")
-print(f"  Average Refined Bias: {avg_refined_bias:.6f}")
-print(f"  Median Bias: {median_bias:.6f}")
-print(f"  Median Refined Bias: {median_refined_bias:.6f}")
-print(f"  Average Coverage Rate (NN): {avg_coverage_rate_nn:.4f}")
-print(f"  Average Coverage Rate (Refined): {avg_coverage_rate_refined:.4f}")
-print(f"  Average Coverage Param1 (NN): {avg_coverage_param1_nn:.4f}")
-print(f"  Average Coverage Param2 (NN): {avg_coverage_param2_nn:.4f}")
-print(f"  Average Coverage Param1 (Refined): {avg_coverage_param1_refined:.4f}")
-print(f"  Average Coverage Param2 (Refined): {avg_coverage_param2_refined:.4f}")

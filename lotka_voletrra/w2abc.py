@@ -1,11 +1,15 @@
-# LV Model Posterior Estimation using Wasserstein ABC
-# This script implements posterior estimation for Lotka-Volterra model parameters
-# using Wasserstein distance-based Approximate Bayesian Computation
-# refer https://github.com/seyni-diop/Bayesian-Learning-Project-Wasserstein-ABC/blob/master/WBAC_project.ipynb
+"""
+This file implements the W2-ABC (Wasserstein Distance-based ABC) for the Lotka-Volterra model.
+Key functionalities:
+1. Define simulation hyperparameters and the Lotka-Volterra forward model.
+2. Calculate the Wasserstein distance between time series using the Curve Matching Distance (CMD).
+3. Perform ABC rejection sampling based on the Wasserstein distance to estimate posterior parameters.
+4. Summarize and save experimental results.
+"""
 
-# -----------------------------
-# Imports and Dependencies
-# -----------------------------
+# ============================================================================
+# 1. Imports and Dependencies
+# ============================================================================
 import os
 import numpy as np
 import tensorflow as tf
@@ -18,12 +22,12 @@ import csv
 from scipy.integrate import odeint
 import warnings
 
-# -----------------------------
-# Configuration Parameters
-# -----------------------------
+# ============================================================================
+# 2. Configuration & Hyperparameters
+# ============================================================================
 # parameters for data
 N = 12800
-n_points = 200  # n_points 貌似是取代了原来n的位置
+n_points = 200  # n_points 
 n = n_points  # sample_size
 d = 4  # dimension of parameter theta
 d_x = 2  # dimenision of x
@@ -74,9 +78,9 @@ os.makedirs(ps_folder, exist_ok=True)
 quan_record_path = "w2_quan_record.csv"
 
 
-# -----------------------------
-# lv Model Definition
-# -----------------------------
+# ============================================================================
+# 3. Lotka-Volterra Model Components (ODE & Prior)
+# ============================================================================
 
 class lv_prior:
     def __init__(self):
@@ -192,9 +196,10 @@ def lv_sampler(theta):
     return X
 
 
-# -----------------------------
-# Wasserstein Distance Calculation
-# -----------------------------
+# ============================================================================
+# 4. Wasserstein Distance & ABC Inference Logic
+# ============================================================================
+# Wasserstein distance for time series
 def t_fast_wasserstein(p, penalty_lambda):
     """
     Wasserstein distance for time series
@@ -247,11 +252,6 @@ def t_fast_wasserstein(p, penalty_lambda):
     return distance
 
 
-# -----------------------------
-# Wasserstein ABC Algorithm
-# -----------------------------
-
-
 # reject sampling
 def reject_sampling(y_true, y_sampler, prior, distance, n_samples, threshold):
     """
@@ -286,9 +286,9 @@ def reject_sampling(y_true, y_sampler, prior, distance, n_samples, threshold):
     return np.array(theta_list), accp_rate
 
 
-# -----------------------------
-# run SMC or reject sampling
-# -----------------------------
+# ============================================================================
+# 5. Runtime & Execution Logic
+# ============================================================================
 
 
 def run_w2abc(it):
@@ -511,10 +511,10 @@ print(f"  - {credible_interval_file}")
 print("="*60)
 
 
-# ==================== SUMMARY STATISTICS ====================
-# 计算全部试验的统计摘要
+# ============================================================================
+# 6. Summary Statistics & Results Analysis
+# ============================================================================
 
-# 辅助函数：HMS 转秒
 def _hms_to_seconds(hms: str) -> float:
     try:
         h, m, s = hms.split(":")
@@ -522,21 +522,18 @@ def _hms_to_seconds(hms: str) -> float:
     except Exception:
         return 0.0
 
-# 辅助函数：秒 转 HMS
 def _seconds_to_hms(seconds: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(max(0, int(round(seconds)))))
 
-# 初始化统计列表
 run_time_seconds_list = []
 bias_list = []
 ci_len_lists = [[], [], [], []]
 coverage_rate_list = []
 coverage_param_lists = [[], [], [], []]
 
-# 从 CSV 文件读取数据进行统计
 with open(csv_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 3:
             try:
@@ -545,10 +542,9 @@ with open(csv_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 从 credible_interval_file 读取 CI 长度数据和 coverage rate 数据
 with open(credible_interval_file, "r") as f:
     reader = csv.reader(f)
-    next(reader)  # 跳过表头
+    next(reader)  
     for row in reader:
         if len(row) >= 5:
             try:
@@ -567,7 +563,7 @@ with open(credible_interval_file, "r") as f:
             except (ValueError, IndexError):
                 pass
 
-# 计算统计指标
+# compute average run time
 avg_run_time_str = _seconds_to_hms(float(np.mean(run_time_seconds_list)) if run_time_seconds_list else 0.0)
 
 avg_bias = float(np.mean(bias_list)) if bias_list else float("nan")
@@ -575,13 +571,12 @@ median_bias = float(np.median(bias_list)) if bias_list else float("nan")
 
 avg_ci_lens = [float(np.mean(lst)) if lst else float("nan") for lst in ci_len_lists]
 
-# 计算 coverage rate 统计
+#  coverage rate 
 avg_coverage_rate = float(np.mean(coverage_rate_list)) if coverage_rate_list else float("nan")
 
-# 计算 per-parameter coverage rate
+# per-parameter coverage rate
 avg_coverage_params = [float(np.mean(lst)) if lst else float("nan") for lst in coverage_param_lists]
 
-# 创建总结文件
 summary_file = "w2_lv_summary.csv"
 with open(summary_file, "w", newline="") as f:
     writer = csv.writer(f)

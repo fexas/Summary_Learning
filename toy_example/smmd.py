@@ -1,3 +1,12 @@
+"""
+This file implements the Slicing MMD-based summary learning experiment for the Toy Example.
+Key functionalities:
+1. Define hyperparameters and file paths for the experiments.
+2. Define the simulator model and data generation related classes/functions.
+3. Run the amortized inference experiment using a summary network (T) and a generative network (G) with Sliced MMD loss.
+4. Use the learned summary statistics for posterior refinement via ABC-MCMC.
+5. Summarize and save experimental results.
+"""
 import os
 import gc
 import scipy
@@ -15,6 +24,9 @@ import matplotlib.pyplot as plt
 from functools import partial
 import time
 
+# ============================================================================
+# 1. Hyperparameters and File Paths
+# ============================================================================
 # parameters for data
 N = 12800  #  data_size
 n = 50  # sample_size
@@ -40,7 +52,7 @@ thin = 20
 Ns = 5
 proposed_std = 0.5
 quantile_level = 0.005
-epsilon_upper_bound = 1000 # 0.035 # 0.1 # 0.05 # 0.02
+epsilon_upper_bound = 1000 
 
 # color setting
 truth_color = "#FF6B6B"
@@ -52,7 +64,7 @@ upper_labels=["\\theta_1","\\theta_2","\\theta_3","\\theta_4","\\theta_5"]
 
 # file path
 current_dir = os.getcwd()
-# 创建nn_fig文件夹
+
 fig_folder = "nn_fig"
 os.makedirs(fig_folder, exist_ok=True)
 
@@ -65,13 +77,13 @@ os.makedirs(ps_folder, exist_ok=True)
 mcmc_samples_folder = "nn_mcmc_samples"
 os.makedirs(mcmc_samples_folder, exist_ok=True)
 
-file_path = os.path.join(current_dir, "data", "h_mmd.npy")
-h_mmd = np.load(file_path)  # bandwidth of MMD
-h_mmd = h_mmd**2
-
 likelihood_bandwidth_path = os.path.join(current_dir, "likelihood_bandwidth_nn.txt")
 quan1_record_csv = "quan1_record.csv"
 
+
+# ============================================================================
+# 2. Data Generation Components
+# ============================================================================
 
 # class for toy example
 
@@ -257,13 +269,13 @@ class Model(SimulatorModel):
 
         m0, m1, s0, s1, r = self._unpack_params(ps)
 
-        us = rng.randn(n_sims, self.n_data, 2)  # standard normal
+        us = rng.randn(n_sims, self.n_data, 2)  
         xs = np.empty_like(us)
 
         xs[:, :, 0] = s0 * us[:, :, 0] + m0
         xs[:, :, 1] = s1 * (r * us[:, :, 0] + np.sqrt(1.0 - r**2) * us[:, :, 1]) + m1
 
-        self.n_sims += n_sims  # 9.10 -- 这么写n_sims原来应该是0
+        self.n_sims += n_sims 
 
         return xs.reshape([n_sims, 2 * self.n_data])
 
@@ -281,13 +293,13 @@ class Model(SimulatorModel):
 
         m0, m1, s0, s1, r = self._unpack_params(ps)
 
-        us = rng.randn(n_sims, self.n_data, 2)  # standard normal
+        us = rng.randn(n_sims, self.n_data, 2)  
         xs = np.empty_like(us)
 
         xs[:, :, 0] = s0 * us[:, :, 0] + m0
         xs[:, :, 1] = s1 * (r * us[:, :, 0] + np.sqrt(1.0 - r**2) * us[:, :, 1]) + m1
 
-        self.n_sims += n_sims  # 9.10 -- 这么写n_sims原来应该是0
+        self.n_sims += n_sims  
 
         return xs
 
@@ -356,7 +368,6 @@ def stereo_proj(A):
     X_comp = A[..., 0]
     Y_comp = A[..., 1]
 
-    # 计算新的分量
     new_X_comp = 2 * X_comp / (1 + X_comp**2 + Y_comp**2)
     new_Y_comp = 2 * Y_comp / (1 + X_comp**2 + Y_comp**2)
     Z_comp = (-1 + X_comp**2 + Y_comp**2) / (1 + X_comp**2 + Y_comp**2)
@@ -532,7 +543,7 @@ class NN(keras.Model):
         super(NN, self).__init__(**kwargs)
         self.G = G
         self.T = T
-        self.total_loss_tracker = keras.metrics.Mean(name="total_loss")  # 需修改
+        self.total_loss_tracker = keras.metrics.Mean(name="total_loss")  
 
     @property
     def metrics(self):
@@ -615,7 +626,6 @@ class NN(keras.Model):
 
     def train_step(self, data):
 
-        # 8.25: 可以调用到全局变量，如batch_size,d,n
         data1 = tf.reshape(data, (batch_size, d + n * d_x + 1))
 
         theta_ = data1[:, 0:d]
@@ -667,13 +677,19 @@ def compute_mmd(x, y, h_mmd):
     )
 
 
+# ============================================================================
+# 3. Main Experiment Execution
+# ============================================================================
 def run_experiment(it):
-
     file_path = os.path.join(current_dir, "data", f"obs_xs_{it}.npy")
     obs_xs = np.load(file_path)
 
-    file_path = os.path.join(current_dir, "data", f"ps.npy")
+    file_path = os.path.join(current_dir, "data", f"ps_{it}.npy")
     ps = np.load(file_path)
+    
+    file_path = os.path.join(current_dir, "data", f"h_mmd_{it}.npy")
+    h_mmd = np.load(file_path)  # bandwidth of MMD
+    h_mmd = h_mmd**2
 
 
     file_path = os.path.join(current_dir, "data", f"X_{it}.npy")
@@ -683,6 +699,9 @@ def run_experiment(it):
     x_train = np.load(file_path)
     print("x_train info:", x_train.shape)
 
+    # ---------------------------------------------------------
+    # 3.1 Summary Network Definition (DeepSets)
+    # ---------------------------------------------------------
     ## summary_net -- deep set
     settings = dict(
         num_dense_s1=2,
@@ -716,6 +735,9 @@ def run_experiment(it):
     T = keras.Model(T_inputs, T_outputs, name="T")
     T.summary()
 
+    # ---------------------------------------------------------
+    # 3.2 Generative Network Definition (Generator G)
+    # ---------------------------------------------------------
     ## generative network
 
     intermediate_dim_G = 256
@@ -752,6 +774,9 @@ def run_experiment(it):
 
     nn = NN(G=G, T=T)
 
+    # ---------------------------------------------------------
+    # 3.3 Training Configuration and Execution
+    # ---------------------------------------------------------
     # -----------------------------
     # Training Utilities
     # -----------------------------
@@ -780,7 +805,6 @@ def run_experiment(it):
     nn.fit(x_train, epochs=epochs, batch_size=batch_size, verbose=1, callbacks=[loss_history])
     train_end_time = time.time()
 
-    # 释放x_train
     del x_train
     gc.collect()
 
@@ -817,26 +841,13 @@ def run_experiment(it):
     nn_ps_path = os.path.join(ps_folder, f"nn_{n}_ps_{it}.npy")
     np.save(nn_ps_path, Y0.numpy())
 
-    # mmd_nn = compute_mmd(
-    #     tf.cast(Y0[0:10000, :], "float32"),
-    #     tf.convert_to_tensor(ps[0:10000, :].astype("float32")),
-    #     h_mmd,
-    # )
-
-    # mmd_nn = compute_mmd(
-    #     tf.cast(Y0, "float32"),
-    #     tf.convert_to_tensor(ps.astype("float32")),
-    #     h_mmd,
-    # )
-
-    # 绘图
+    # plot the results
 
     sns.set_style("whitegrid")
     fig, axs = plt.subplots(1, 5, figsize=(25, 6))
 
     true_ps = [1, 1, -1.0, -0.9, 0.6]
 
-    # 定义每个theta_i对应的x轴范围
     x_limits = [
         [0.7, 1.3],  # theta_0
         [0.6, 1.4],  # theta_1
@@ -882,7 +893,7 @@ def run_experiment(it):
     marginal_mmd_list = []
     for j in range(d):
         mmd_nn_marginal = compute_mmd(
-            tf.expand_dims(tf.cast(Y0[:, j], "float32"), axis=1),  # 形状从(N,)变为(N,1)
+            tf.expand_dims(tf.cast(Y0[:, j], "float32"), axis=1), 
             tf.expand_dims(tf.convert_to_tensor(ps[:, j].astype("float32")), axis=1),
             1 / n,
         )
@@ -937,113 +948,6 @@ def run_experiment(it):
         theta_i_gif_folder = os.path.join(temp_gif_folder, f"theta_{ith_element+1}")
         os.makedirs(theta_i_gif_folder, exist_ok=True)
 
-    # -----------------------------
-    # Plotting Function Definition
-    # -----------------------------
-    def plot(Theta_seq, ps, Y0, temp_gif_folder, steps, truncate_window=1):
-        print(f"Plotting distributions for step: {steps}")
-
-        # 定义每个theta_i对应的x轴范围
-        x_limits = {
-            0: [0.7, 1.3],  # theta_1
-            1: [0.6, 1.4],  # theta_2
-            2: [-1.5, 1.5],  # theta_3
-            3: [-1.5, 1.5],  # theta_4
-            4: [0, 1.2],  # theta_5
-        }
-
-        # 确保Theta_seq有足够的数据
-        if len(Theta_seq) < steps - truncate_window:
-            print(f"Warning: Not enough data in Theta_seq for step {steps}")
-            return
-
-        # Truncate the sequence to the last 1 proposals
-        Theta_seq1 = tf.concat(Theta_seq[steps - truncate_window : steps], axis=0)
-        Theta_est = Theta_seq1
-
-        # compute the MMD for estimated parameters
-        mmd_mcmc = compute_mmd(
-            tf.cast(Theta_est[0:10000, :], "float32"),
-            tf.convert_to_tensor(ps[0:10000, :].astype("float32")),
-            h_mmd,
-        )
-
-        for j in range(d):
-            # 创建图形
-            sns.set_style("whitegrid")
-            fig, ax = plt.subplots(figsize=(6, 4))
-
-            # 确保ps有正确的形状
-            if ps.shape[1] <= j:
-                print(f"Warning: ps does not have dimension {j}")
-                plt.close(fig)
-                continue
-
-            # Plot the KDE for the true parameter
-            sns.kdeplot(
-                ps[:, j],
-                ax=ax,
-                fill=False,
-                label="posterior",
-                color="red",
-                linestyle="-.",
-                linewidth=1,
-            )
-
-            # Plot the KDE for initial proposal
-            sns.kdeplot(
-                Y0[:, j],
-                ax=ax,
-                fill=False,
-                label="SMMD",
-                color="blue",
-                linestyle="-",
-                linewidth=1,
-            )
-
-            # Plot the KDE for the estimated parameters
-            sns.kdeplot(
-                Theta_est[:, j],
-                ax=ax,
-                fill=False,
-                label="SMMD+ABC-MCMC",
-                color="green",
-                linestyle="--",
-                linewidth=1,
-            )
-
-            # Add vertical line for the true parameter
-            # ax.axvline(
-            #     true_ps[j], color="red", linestyle="--", linewidth=1, label="True"
-            # )
-
-            # 设置x轴范围
-            if j in x_limits:
-                ax.set_xlim(x_limits[j])
-
-            # Set title and labels
-            ax.set_title(f"theta_{j+1} Distribution at Step {steps}")
-            ax.set_xlabel(f"theta_{j+1}")
-            ax.set_ylabel("Density")
-            ax.legend()
-
-            # 调试：显示图形而不立即关闭
-            # plt.show()
-
-            # 确保文件夹存在
-            theta_j_gif_folder = os.path.join(temp_gif_folder, f"theta_{j+1}")
-            os.makedirs(theta_j_gif_folder, exist_ok=True)
-
-            # Save the figure
-            print(f"Saving figure for theta_{j+1} at step {steps}")
-            graph_path = os.path.join(
-                theta_j_gif_folder,
-                f"nn_{n}_theta{j+1}_step_{steps}.png",
-            )
-            plt.savefig(graph_path)
-
-            # 延迟关闭，确保图形已保存
-            plt.close(fig)
 
     # -----------------------------
     # Function to Generate Initial MCMC Proposals
@@ -1059,13 +963,13 @@ def run_experiment(it):
 
     def prior(theta):
         """Calculate the prior density of the parameters"""
-        # 选择需要检查的列 [0, 2, 3, 4]
+
         selected_columns = tf.gather(theta, indices=[0, 2, 3, 4], axis=1)  
-        # 检查这些列的绝对值是否小于3，然后相乘
+
         mask = tf.reduce_prod(tf.where(tf.abs(selected_columns) < 3, 1.0, 0.0), axis=1)
-        # 计算高斯部分
+
         gaussian_part = tf.exp(-((theta[:, 1] - theta[:, 0] ** 2) ** 2) / (2 * 0.1**2))
-        # 将结果相乘并转换为float32类型
+
         prior_ = tf.cast(mask, "float32") * tf.cast(gaussian_part, "float32")
         return prior_
 
@@ -1124,16 +1028,16 @@ def run_experiment(it):
 
         # Initialize MCMC proposals
         current_theta = generate_initial_proposal_mcmc(N_proposal)
-        # 仅对维度0，2，3，4进行裁剪，使其绝对值小于3
+
         dim_clip = [0, 2, 3, 4]
-        all_dims = tf.range(current_theta.shape[1])  # 列索引：[0,1,2,3,4]
+        all_dims = tf.range(current_theta.shape[1])  
         mask = tf.reduce_any(
             tf.equal(all_dims[:, None], dim_clip), axis=1
-        )  # 对每个列判断是否在 dim_clip 中
+        )  
         current_theta = tf.where(
-            mask,  # 广播为 (5,5)，每个元素 (i,j) 的掩码由第 j 列的 mask 决定
-            tf.clip_by_value(current_theta, -3, 3),  # 需要裁剪的列：应用裁剪
-            current_theta,  # 不需要裁剪的列：保持原样
+            mask,  
+            tf.clip_by_value(current_theta, -3, 3),  
+            current_theta,  
         )
         current_prior = prior(current_theta)
         current_likelihood = approximate_likelihood(current_theta, nsims, epsilon)
@@ -1228,7 +1132,6 @@ def run_experiment(it):
 
     true_ps = [1, 1, -1.0, -0.9, 0.6]
 
-    # 定义每个theta_i对应的x轴范围
     x_limits = [
         [0.7, 1.3],  # theta_0
         [0.6, 1.4],  # theta_1
@@ -1272,7 +1175,6 @@ def run_experiment(it):
         axs[j].set_title(f"${upper_label}$", pad=15)
         axs[j].set_ylabel("")
 
-    # 保存图片
     handles, labels = axs[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="lower center", ncol=3)
     plt.tight_layout(pad=3.0)
@@ -1286,7 +1188,7 @@ def run_experiment(it):
         mmd_nn_marginal = compute_mmd(
             tf.expand_dims(
                 tf.cast(Theta_mcmc[:, j], "float32"), axis=1
-            ),  # 形状从(N,)变为(N,1)
+            ),
             tf.expand_dims(tf.convert_to_tensor(ps[:, j].astype("float32")), axis=1),
             1 / n,
         )
